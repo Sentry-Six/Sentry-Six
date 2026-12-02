@@ -18,6 +18,11 @@ pub fn open(target: &str) -> bool {
     url.is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u))
 }
 
+/// Opens a folder in the Finder.
+pub fn open_folder(path: &Path) -> bool {
+    NSWorkspace::sharedWorkspace().openURL(&file_url(path))
+}
+
 /// Shows a file selected in the Finder.
 pub fn reveal(path: &Path) {
     NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[file_url(path)]));
