@@ -43,6 +43,7 @@ mod support_view;
 mod specular;
 mod telemetry;
 mod theme;
+mod tls;
 mod tile_input;
 mod update;
 mod update_view;
@@ -215,6 +216,7 @@ fn off_thread_or<T: Send + 'static>(fallback: T, f: impl FnOnce() -> T + Send + 
 fn main() -> iced::Result {
     // Starts the trace's clock (when SENTRY_STUDIO_TRACE is set).
     trace::on();
+    tls::install();
     #[cfg(all(windows, not(debug_assertions)))]
     win_console::attach_parent();
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
