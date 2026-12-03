@@ -8,6 +8,7 @@
 <p align="center">
   <a href="https://github.com/Sentry-Six/Sentry-Six/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Sentry-Six/Sentry-Six"></a>
   <a href="https://discord.gg/9QZEzVwdnt"><img alt="Discord" src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white"></a>
+  <a href="https://opencollective.com/sentry-six"><img alt="Open Collective" src="https://img.shields.io/badge/Open%20Collective-donate-7FADF2?logo=opencollective&logoColor=white"></a>
   <a href="LICENSE.txt"><img alt="License" src="https://img.shields.io/badge/License-MIT-yellow.svg"></a>
 </p>
 
@@ -112,6 +113,8 @@ You need [Rust](https://rustup.rs) 1.90 or newer; `cargo build --release` builds
 ## Community & Support
 
 Have questions, feedback, or want to connect with other users? Join our [Discord Server](https://discord.com/invite/9QZEzVwdnt)!
+
+Sentry Six is built by a small volunteer team. Donations through [Open Collective](https://opencollective.com/sentry-six) pay for our server, domains and Apple Developer account, and the rest goes to the hardware we test on. Every expense is public.
 
 ## Project Origin & Credits
 
