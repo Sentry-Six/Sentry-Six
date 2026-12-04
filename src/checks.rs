@@ -490,9 +490,8 @@ pub fn export_check(dir: &std::path::Path, quality: Option<&str>, speed: Option<
                 horizon: std::env::var("SENTRY_EXPORT_HORIZON").ok().and_then(|v| v.parse().ok()),
                 center: std::env::var("SENTRY_EXPORT_CENTER").ok().and_then(|v| v.parse().ok()),
                 fov: std::env::var("SENTRY_EXPORT_FOV").ok().and_then(|v| v.parse().ok()),
-                // In Reverse on the rear camera unless SENTRY_EXPORT_REVERSE=0;
-                // SENTRY_EXPORT_REAR_HORIZON, _CENTER and _FOV set that camera.
-                reverse: std::env::var("SENTRY_EXPORT_REVERSE").map_or(true, |v| v != "0"),
+                // In Reverse on the rear camera: SENTRY_EXPORT_REAR_HORIZON,
+                // _CENTER and _FOV set that camera.
                 rear_horizon: std::env::var("SENTRY_EXPORT_REAR_HORIZON").ok().and_then(|v| v.parse().ok()),
                 rear_center: std::env::var("SENTRY_EXPORT_REAR_CENTER").ok().and_then(|v| v.parse().ok()),
                 rear_fov: std::env::var("SENTRY_EXPORT_REAR_FOV").ok().and_then(|v| v.parse().ok()),

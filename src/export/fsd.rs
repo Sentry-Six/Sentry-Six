@@ -51,8 +51,6 @@ pub struct SelfDriving {
     pub center: Option<f32>,
     /// How wide the front camera sees, in degrees; None: the footage's usual.
     pub fov: Option<f32>,
-    /// The path on the rear camera while reversing.
-    pub reverse: bool,
     /// The rear camera's horizon (a share of its height from the top, at
     /// its middle), centre (a share of its width) and angle (degrees across
     /// its width), as the front camera's; None: the usual.
@@ -1293,7 +1291,7 @@ mod tests {
     /// to one side is that side of the middle (the other, mirrored).
     #[test]
     fn the_rear_camera_sees_the_road_behind() {
-        let view = SelfDriving { hud: true, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, reverse: true, rear_horizon: None, rear_center: None, rear_fov: None };
+        let view = SelfDriving { hud: true, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, rear_horizon: None, rear_center: None, rear_fov: None };
         let lens = view.rear_lens((1280, 960), false);
         let camera = (1280.0, 960.0);
         let (u, v) = lens.project((0.0, 1000.0), camera).unwrap();
@@ -1315,7 +1313,7 @@ mod tests {
     /// the bumper's edge; bending the way it turns, the other way mirrored.
     #[test]
     fn the_path_on_the_rear_camera() {
-        let view = SelfDriving { hud: true, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, reverse: true, rear_horizon: None, rear_center: None, rear_fov: None };
+        let view = SelfDriving { hud: true, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, rear_horizon: None, rear_center: None, rear_fov: None };
         let mut p = Painter::new().unwrap();
         let lens = view.rear_lens((1280, 960), false);
         let top = ribbon_top(lens, 960.0) as u32;
@@ -1353,7 +1351,7 @@ mod tests {
 
     #[test]
     fn the_path_lies_on_the_road() {
-        let view = SelfDriving { hud: true, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, reverse: true, rear_horizon: None, rear_center: None, rear_fov: None };
+        let view = SelfDriving { hud: true, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, rear_horizon: None, rear_center: None, rear_fov: None };
         let lens = view.lens((1280, 960));
         assert!((lens.horizon - 0.5).abs() < 1e-6 && (lens.focal - 1.3737).abs() < 0.01, "{lens:?}");
         let mut p = Painter::new().unwrap();
@@ -1403,7 +1401,7 @@ mod tests {
     /// the bend went long before the outside).
     #[test]
     fn it_fades_evenly_across_its_far_end() {
-        let lens = SelfDriving { hud: false, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, reverse: true, rear_horizon: None, rear_center: None, rear_fov: None }.lens((1280, 960));
+        let lens = SelfDriving { hud: false, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, rear_horizon: None, rear_center: None, rear_fov: None }.lens((1280, 960));
         // A bend to the right, 120 m round and 30 m long.
         let round = 120.0f32;
         let bend: Vec<(f32, f32)> = (0..=120).map(|k| k as f32 * 0.25 / round).map(|a| (round * (1.0 - a.cos()), round * a.sin())).collect();
@@ -1440,7 +1438,7 @@ mod tests {
 
     #[test]
     fn the_corner_shows_speed_and_gear() {
-        let view = SelfDriving { hud: true, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, reverse: true, rear_horizon: None, rear_center: None, rear_fov: None };
+        let view = SelfDriving { hud: true, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, rear_horizon: None, rear_center: None, rear_fov: None };
         let m = SeiMetadata { gear_state: 1, vehicle_speed_mps: 28.61, autopilot_state: 1, blinker_on_right: true, ..Default::default() };
         let hud = Hud::new(&view, Some(&m), -1.5, 100);
         assert_eq!(hud, Hud { driving: Some((1, 64, 1)), metric: false, power: -8, blink_left: None, blink_right: Some(true) });

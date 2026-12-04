@@ -168,11 +168,9 @@ pub struct Settings {
     pub export_self_driving_horizon: Option<f64>,
     pub export_self_driving_center: Option<f64>,
     pub export_self_driving_angle: Option<f64>,
-    /// The path in Reverse on the rear camera (`exportSelfDrivingReverse`,
-    /// on by default), and that camera's horizon, centre and angle as the
-    /// front's (`exportSelfDrivingRearHorizon`, `exportSelfDrivingRearCenter`,
-    /// `exportSelfDrivingRearAngle`).
-    pub export_self_driving_reverse: bool,
+    /// The rear camera's horizon, centre and angle for the path in Reverse,
+    /// as the front's (`exportSelfDrivingRearHorizon`,
+    /// `exportSelfDrivingRearCenter`, `exportSelfDrivingRearAngle`).
     pub export_self_driving_rear_horizon: Option<f64>,
     pub export_self_driving_rear_center: Option<f64>,
     pub export_self_driving_rear_angle: Option<f64>,
@@ -261,7 +259,6 @@ impl Default for Settings {
             export_self_driving_horizon: None,
             export_self_driving_center: None,
             export_self_driving_angle: None,
-            export_self_driving_reverse: true,
             export_self_driving_rear_horizon: None,
             export_self_driving_rear_center: None,
             export_self_driving_rear_angle: None,
@@ -614,7 +611,6 @@ pub fn to_json(s: &Settings) -> Value {
     v["exportSelfDrivingHorizon"] = scale(s.export_self_driving_horizon);
     v["exportSelfDrivingCenter"] = scale(s.export_self_driving_center);
     v["exportSelfDrivingAngle"] = scale(s.export_self_driving_angle);
-    v["exportSelfDrivingReverse"] = serde_json::json!(s.export_self_driving_reverse);
     v["exportSelfDrivingRearHorizon"] = scale(s.export_self_driving_rear_horizon);
     v["exportSelfDrivingRearCenter"] = scale(s.export_self_driving_rear_center);
     v["exportSelfDrivingRearAngle"] = scale(s.export_self_driving_rear_angle);
@@ -775,9 +771,6 @@ fn apply(s: &mut Settings, v: &Value) {
     }
     if v.get("exportSelfDrivingAngle").is_some() {
         s.export_self_driving_angle = within("exportSelfDrivingAngle", crate::export::fsd::SelfDriving::FOVS);
-    }
-    if let Some(b) = v.get("exportSelfDrivingReverse").and_then(Value::as_bool) {
-        s.export_self_driving_reverse = b;
     }
     if v.get("exportSelfDrivingRearHorizon").is_some() {
         s.export_self_driving_rear_horizon = within("exportSelfDrivingRearHorizon", crate::export::fsd::SelfDriving::REAR_HORIZONS);
@@ -992,13 +985,13 @@ mod tests {
         let mut third = Settings::default();
         apply(&mut third, &to_json(&again));
         assert_eq!(third.export_self_driving_hud_scale, 1.5);
-        // The path in Reverse: on until turned off; the rear camera's
-        // values kept only where its sliders reach.
-        assert!(third.export_self_driving_reverse && third.export_self_driving_rear_horizon.is_none());
-        apply(&mut third, &serde_json::json!({ "exportSelfDrivingReverse": false, "exportSelfDrivingRearHorizon": 0.25, "exportSelfDrivingRearCenter": 0.9, "exportSelfDrivingRearAngle": 150.0 }));
+        // The rear camera's values: the usual until set, and kept only
+        // where its sliders reach.
+        assert!(third.export_self_driving_rear_horizon.is_none());
+        apply(&mut third, &serde_json::json!({ "exportSelfDrivingRearHorizon": 0.25, "exportSelfDrivingRearCenter": 0.9, "exportSelfDrivingRearAngle": 150.0 }));
         let mut fourth = Settings::default();
         apply(&mut fourth, &to_json(&third));
-        assert_eq!((fourth.export_self_driving_reverse, fourth.export_self_driving_rear_horizon, fourth.export_self_driving_rear_center, fourth.export_self_driving_rear_angle), (false, Some(0.25), None, Some(150.0)));
+        assert_eq!((fourth.export_self_driving_rear_horizon, fourth.export_self_driving_rear_center, fourth.export_self_driving_rear_angle), (Some(0.25), None, Some(150.0)));
         // Reset in the editor: saved as null, read back as the usual.
         s.export_self_driving_horizon = None;
         apply(&mut again, &to_json(&s));

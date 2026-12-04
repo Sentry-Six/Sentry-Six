@@ -707,7 +707,7 @@ fn encode_all(
     let mut self_driving = req.self_driving.and_then(|view| {
         let front = on(Camera::Front).map(|(x, y, size, footage)| OnCamera { lens: view.lens(footage), x, y, size });
         let mirror = req.mirror && Camera::Back.mirrored();
-        let rear = on(Camera::Back).filter(|_| view.reverse).map(|(x, y, size, footage)| OnCamera { lens: view.rear_lens(footage, mirror), x, y, size });
+        let rear = on(Camera::Back).map(|(x, y, size, footage)| OnCamera { lens: view.rear_lens(footage, mirror), x, y, size });
         (front.is_some() || rear.is_some()).then_some(SelfDrivingAt { view, front, rear })
     });
     let compact = dashboard.is_some_and(|d| d.style == super::overlay::DashStyle::Compact);

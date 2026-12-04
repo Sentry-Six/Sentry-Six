@@ -181,7 +181,6 @@ pub enum ExportMsg {
     Center(f32),
     CameraAngle(f32),
     ResetCamera,
-    SelfDrivingReverse(bool),
     RearHorizon(f32),
     RearCenter(f32),
     RearAngle(f32),
@@ -308,9 +307,8 @@ pub struct Export {
     pub sd_speed: bool,
     pub sd_scale: f32,
     pub sd_advanced: bool,
-    /// The path in Reverse on the rear camera, and that camera's horizon,
-    /// centre and angle where they were set.
-    pub sd_reverse: bool,
+    /// The rear camera's horizon, centre and angle (for the path in
+    /// Reverse) where they were set.
     pub sd_rear_horizon: Option<f32>,
     pub sd_rear_center: Option<f32>,
     pub sd_rear_angle: Option<f32>,
@@ -396,7 +394,6 @@ impl Default for Export {
             sd_speed: true,
             sd_scale: 1.0,
             sd_advanced: false,
-            sd_reverse: true,
             sd_rear_horizon: None,
             sd_rear_center: None,
             sd_rear_angle: None,
@@ -694,7 +691,6 @@ impl App {
             horizon: e.sd_horizon,
             center: e.sd_center,
             fov: e.sd_angle,
-            reverse: e.sd_reverse,
             rear_horizon: e.sd_rear_horizon,
             rear_center: e.sd_rear_center,
             rear_fov: e.sd_rear_angle,
@@ -869,7 +865,6 @@ impl App {
                 | ExportMsg::Center(_)
                 | ExportMsg::CameraAngle(_)
                 | ExportMsg::ResetCamera
-                | ExportMsg::SelfDrivingReverse(_)
                 | ExportMsg::RearHorizon(_)
                 | ExportMsg::RearCenter(_)
                 | ExportMsg::RearAngle(_)
@@ -1020,7 +1015,6 @@ impl App {
                     self.export.set_self_driving(self.settings.export_self_driving);
                     self.export.sd_speed = self.settings.export_self_driving_hud;
                     self.export.sd_scale = self.settings.export_self_driving_hud_scale as f32;
-                    self.export.sd_reverse = self.settings.export_self_driving_reverse;
                     self.export.sd_rear_horizon = self.settings.export_self_driving_rear_horizon.map(|x| x as f32);
                     self.export.sd_rear_center = self.settings.export_self_driving_rear_center.map(|x| x as f32);
                     self.export.sd_rear_angle = self.settings.export_self_driving_rear_angle.map(|x| x as f32);
@@ -1280,11 +1274,6 @@ impl App {
                     self.export.sd_angle = None;
                 }
             }
-            ExportMsg::SelfDrivingReverse(on) => {
-                if !self.export.running() {
-                    self.export.sd_reverse = on;
-                }
-            }
             ExportMsg::RearHorizon(share) => {
                 let (lo, hi) = SelfDriving::REAR_HORIZONS;
                 if !self.export.running() {
@@ -1473,7 +1462,6 @@ impl App {
                 self.settings.export_self_driving_horizon = self.export.sd_horizon.map(|x| (x as f64 * 1000.0).round() / 1000.0);
                 self.settings.export_self_driving_center = self.export.sd_center.map(|x| (x as f64 * 1000.0).round() / 1000.0);
                 self.settings.export_self_driving_angle = self.export.sd_angle.map(|x| x.round() as f64);
-                self.settings.export_self_driving_reverse = self.export.sd_reverse;
                 self.settings.export_self_driving_rear_horizon = self.export.sd_rear_horizon.map(|x| (x as f64 * 1000.0).round() / 1000.0);
                 self.settings.export_self_driving_rear_center = self.export.sd_rear_center.map(|x| (x as f64 * 1000.0).round() / 1000.0);
                 self.settings.export_self_driving_rear_angle = self.export.sd_rear_angle.map(|x| x.round() as f64);
@@ -1885,7 +1873,7 @@ impl App {
                 (r, view.lens(self.export.front_size.unwrap_or((r.width as u32, r.height as u32))))
             });
             let mirror = self.settings.mirror_cameras && Camera::Back.mirrored();
-            let rear = find(Dragged::Camera(Camera::Back)).filter(|_| view.reverse).map(|item| {
+            let rear = find(Dragged::Camera(Camera::Back)).map(|item| {
                 let r = of(item);
                 (r, view.rear_lens(self.export.side_size.unwrap_or((r.width as u32, r.height as u32)), mirror))
             });
@@ -2296,15 +2284,6 @@ impl App {
                 .spacing(6)
                 .into())));
             }
-            // In Reverse, the path on the back camera.
-            overlays = overlays.push(sub(labelled(
-                t("ui.export.selfDrivingReverse"),
-                t("ui.export.selfDrivingReverseDesc"),
-                toggler(e.sd_reverse).size(22).on_toggle_maybe((!busy).then_some(|b| wrap(ExportMsg::SelfDrivingReverse(b)))).style(theme::toggle).into(),
-            )));
-            if e.sd_reverse && !chosen.contains(&Camera::Back) {
-                overlays = overlays.push(sub(sub(info(t("ui.export.selfDrivingNeedsBack").to_string(), theme::WARNING))));
-            }
             // Advanced, folded until opened: the cameras' lining up.
             let advanced = button(
                 row![
@@ -2345,9 +2324,11 @@ impl App {
                 }
                 sub(c.into())
             };
-            // With the path in Reverse, each camera's under its name.
+            // With the back camera too (the path in Reverse), each camera's
+            // under its name.
+            let back = chosen.contains(&Camera::Back);
             let heading = |c: Camera| text(c.label()).size(11).font(theme::semibold(theme::INTER)).color(theme::TEXT_SECONDARY);
-            if e.sd_reverse {
+            if back {
                 camera = camera.push(heading(Camera::Front));
             }
             camera = camera.push(slide("ui.export.selfDrivingHorizon", "ui.export.selfDrivingHorizonDesc", horizon, format!("{:.0}%", horizon * 100.0), SelfDriving::HORIZONS, 0.005, ExportMsg::Horizon));
@@ -2358,7 +2339,7 @@ impl App {
             }
             // The back camera, the same (a fisheye: its horizon is where it
             // meets the road straight back).
-            if e.sd_reverse {
+            if back {
                 let footage = e.side_size.unwrap_or((1280, 960));
                 let horizon = e.sd_rear_horizon.unwrap_or_else(|| SelfDriving::usual_rear_horizon(footage));
                 let center = e.sd_rear_center.unwrap_or(0.5);
