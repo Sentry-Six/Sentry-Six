@@ -156,16 +156,26 @@ pub struct Settings {
     pub export_watermark_scale: Option<f64>,
     /// The export's Self-Driving view (`exportSelfDriving`, off by default;
     /// see export::fsd), its speed and gear (`exportSelfDrivingSpeed`, on by
-    /// default), and the front camera's horizon and angle when they were
-    /// set in the editor (`exportSelfDrivingHorizon`,
+    /// default) and their size (`exportSelfDrivingSpeedScale`: one of the
+    /// dashboard's sizes, 1 by default), and the front camera's horizon and
+    /// angle when they were set in the editor (`exportSelfDrivingHorizon`,
     /// `exportSelfDrivingCenter`: shares of the picture's height from its
     /// top and width from its left; `exportSelfDrivingAngle`: degrees; null
     /// for the footage's usual). New in this version.
     pub export_self_driving: bool,
     pub export_self_driving_hud: bool,
+    pub export_self_driving_hud_scale: f64,
     pub export_self_driving_horizon: Option<f64>,
     pub export_self_driving_center: Option<f64>,
     pub export_self_driving_angle: Option<f64>,
+    /// The path in Reverse on the rear camera (`exportSelfDrivingReverse`,
+    /// on by default), and that camera's horizon, centre and angle as the
+    /// front's (`exportSelfDrivingRearHorizon`, `exportSelfDrivingRearCenter`,
+    /// `exportSelfDrivingRearAngle`).
+    pub export_self_driving_reverse: bool,
+    pub export_self_driving_rear_horizon: Option<f64>,
+    pub export_self_driving_rear_center: Option<f64>,
+    pub export_self_driving_rear_angle: Option<f64>,
     /// The last export's blur zones (`exportLastBlurZones`: camera and
     /// coordinates, as earlier versions saved them), offered again.
     pub export_blur_zones: Vec<crate::export::blur::BlurZone>,
@@ -247,9 +257,14 @@ impl Default for Settings {
             export_watermark_scale: None,
             export_self_driving: false,
             export_self_driving_hud: true,
+            export_self_driving_hud_scale: 1.0,
             export_self_driving_horizon: None,
             export_self_driving_center: None,
             export_self_driving_angle: None,
+            export_self_driving_reverse: true,
+            export_self_driving_rear_horizon: None,
+            export_self_driving_rear_center: None,
+            export_self_driving_rear_angle: None,
             export_blur_zones: Vec::new(),
             clips_collapsed: false,
             default_folder_bookmark: None,
@@ -595,9 +610,14 @@ pub fn to_json(s: &Settings) -> Value {
     v["exportDashboardDateValueScale"] = serde_json::json!(s.export_dash_date_value_scale);
     v["exportSelfDriving"] = serde_json::json!(s.export_self_driving);
     v["exportSelfDrivingSpeed"] = serde_json::json!(s.export_self_driving_hud);
+    v["exportSelfDrivingSpeedScale"] = serde_json::json!(s.export_self_driving_hud_scale);
     v["exportSelfDrivingHorizon"] = scale(s.export_self_driving_horizon);
     v["exportSelfDrivingCenter"] = scale(s.export_self_driving_center);
     v["exportSelfDrivingAngle"] = scale(s.export_self_driving_angle);
+    v["exportSelfDrivingReverse"] = serde_json::json!(s.export_self_driving_reverse);
+    v["exportSelfDrivingRearHorizon"] = scale(s.export_self_driving_rear_horizon);
+    v["exportSelfDrivingRearCenter"] = scale(s.export_self_driving_rear_center);
+    v["exportSelfDrivingRearAngle"] = scale(s.export_self_driving_rear_angle);
     v
 }
 
@@ -742,6 +762,9 @@ fn apply(s: &mut Settings, v: &Value) {
     if let Some(b) = v.get("exportSelfDrivingSpeed").and_then(Value::as_bool) {
         s.export_self_driving_hud = b;
     }
+    if let Some(x) = step("exportSelfDrivingSpeedScale") {
+        s.export_self_driving_hud_scale = x;
+    }
     // The camera's horizon, centre and angle: what the editor's sliders reach.
     let within = |k: &str, (lo, hi): (f32, f32)| v.get(k).and_then(Value::as_f64).filter(|x| (lo as f64..=hi as f64).contains(x));
     if v.get("exportSelfDrivingHorizon").is_some() {
@@ -752,6 +775,18 @@ fn apply(s: &mut Settings, v: &Value) {
     }
     if v.get("exportSelfDrivingAngle").is_some() {
         s.export_self_driving_angle = within("exportSelfDrivingAngle", crate::export::fsd::SelfDriving::FOVS);
+    }
+    if let Some(b) = v.get("exportSelfDrivingReverse").and_then(Value::as_bool) {
+        s.export_self_driving_reverse = b;
+    }
+    if v.get("exportSelfDrivingRearHorizon").is_some() {
+        s.export_self_driving_rear_horizon = within("exportSelfDrivingRearHorizon", crate::export::fsd::SelfDriving::REAR_HORIZONS);
+    }
+    if v.get("exportSelfDrivingRearCenter").is_some() {
+        s.export_self_driving_rear_center = within("exportSelfDrivingRearCenter", crate::export::fsd::SelfDriving::REAR_CENTERS);
+    }
+    if v.get("exportSelfDrivingRearAngle").is_some() {
+        s.export_self_driving_rear_angle = within("exportSelfDrivingRearAngle", crate::export::fsd::SelfDriving::REAR_FOVS);
     }
     if let Some(b) = v.get("exportIncludeMinimap").and_then(Value::as_bool) {
         s.export_minimap = b;
@@ -950,6 +985,20 @@ mod tests {
         apply(&mut again, &to_json(&s));
         assert_eq!((again.export_self_driving, again.export_self_driving_hud, again.export_self_driving_horizon, again.export_self_driving_angle), (true, false, Some(0.46), Some(52.0)));
         assert_eq!(again.export_self_driving_center, Some(0.478));
+        // The speed and gear's size: 1 until chosen, then the nearest size offered.
+        assert_eq!(again.export_self_driving_hud_scale, 1.0);
+        apply(&mut again, &serde_json::json!({ "exportSelfDrivingSpeedScale": 1.4 }));
+        assert_eq!(again.export_self_driving_hud_scale, 1.5);
+        let mut third = Settings::default();
+        apply(&mut third, &to_json(&again));
+        assert_eq!(third.export_self_driving_hud_scale, 1.5);
+        // The path in Reverse: on until turned off; the rear camera's
+        // values kept only where its sliders reach.
+        assert!(third.export_self_driving_reverse && third.export_self_driving_rear_horizon.is_none());
+        apply(&mut third, &serde_json::json!({ "exportSelfDrivingReverse": false, "exportSelfDrivingRearHorizon": 0.25, "exportSelfDrivingRearCenter": 0.9, "exportSelfDrivingRearAngle": 150.0 }));
+        let mut fourth = Settings::default();
+        apply(&mut fourth, &to_json(&third));
+        assert_eq!((fourth.export_self_driving_reverse, fourth.export_self_driving_rear_horizon, fourth.export_self_driving_rear_center, fourth.export_self_driving_rear_angle), (false, Some(0.25), None, Some(150.0)));
         // Reset in the editor: saved as null, read back as the usual.
         s.export_self_driving_horizon = None;
         apply(&mut again, &to_json(&s));

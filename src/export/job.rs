@@ -568,10 +568,19 @@ pub fn preview(req: &Request, at: Position, max_width: u32, with_pieces: bool) -
     Ok(Preview { width: w, height: h, shown, rgba, base, pieces, route: capture.route, route_range, route_source, sheet: plan.layout.frame, grid: plan.layout.grid })
 }
 
-/// The Self-Driving view in an export: as set up, the front camera it is
-/// seen through, and that camera's place and size in the frame.
+/// The Self-Driving view in an export: as set up, and the cameras it is
+/// drawn on: the front (the path in Drive, and the speed and gear) and the
+/// rear (the path in Reverse), where they are in it.
 struct SelfDrivingAt {
     view: super::fsd::SelfDriving,
+    front: Option<OnCamera>,
+    rear: Option<OnCamera>,
+}
+
+/// A camera the Self-Driving view is drawn on: seen through `lens`, its
+/// place and size in the frame.
+#[derive(Clone, Copy)]
+struct OnCamera {
     lens: super::fsd::Lens,
     x: f32,
     y: f32,
@@ -684,13 +693,22 @@ fn encode_all(
     // earlier versions did (looked for at the start of each minute and in
     // the middle of the range).
     let mut dashboard = req.dashboard;
-    // The Self-Driving view: over the front camera, where that is in the
-    // frame, through the camera its footage is from.
-    let mut self_driving = req.self_driving.zip(req.tiles.iter().position(|t| t.camera == Camera::Front)).map(|(view, i)| {
-        let (x, y, w, h) = rects[i];
-        let size = ((w as u32).max(1), (h as u32).max(1));
-        let footage = req.segments.iter().find_map(|s| s.files.get(&Camera::Front)).and_then(|p| track_of(p)).map(|t| (t.width, t.height));
-        SelfDrivingAt { view, lens: view.lens(footage.unwrap_or(size)), x, y, size }
+    // The Self-Driving view: over the front camera, and in Reverse the
+    // rear, where they are in the frame, through the cameras their footage
+    // is from (the rear's mirrored as it's shown).
+    let on = |camera: Camera| {
+        req.tiles.iter().position(|t| t.camera == camera).map(|i| {
+            let (x, y, w, h) = rects[i];
+            let size = ((w as u32).max(1), (h as u32).max(1));
+            let footage = req.segments.iter().find_map(|s| s.files.get(&camera)).and_then(|p| track_of(p)).map(|t| (t.width, t.height));
+            (x, y, size, footage.unwrap_or(size))
+        })
+    };
+    let mut self_driving = req.self_driving.and_then(|view| {
+        let front = on(Camera::Front).map(|(x, y, size, footage)| OnCamera { lens: view.lens(footage), x, y, size });
+        let mirror = req.mirror && Camera::Back.mirrored();
+        let rear = on(Camera::Back).filter(|_| view.reverse).map(|(x, y, size, footage)| OnCamera { lens: view.rear_lens(footage, mirror), x, y, size });
+        (front.is_some() || rear.is_some()).then_some(SelfDrivingAt { view, front, rear })
     });
     let compact = dashboard.is_some_and(|d| d.style == super::overlay::DashStyle::Compact);
     if capture.is_none() && (compact || self_driving.is_some()) {
@@ -779,8 +797,9 @@ fn encode_all(
     let telemetry = (dashboard.is_some() || req.minimap.is_some() || self_driving.is_some()).then(|| {
         let (tx, rx) = mpsc::sync_channel::<(Option<crate::sei::SeiMetadata>, Option<super::fsd::Ahead>)>(256);
         let (frames, segments, cancel) = (frames.clone(), segments.clone(), cancel.clone());
-        // How near the road is at the bottom of the front camera's picture.
-        let near = self_driving.as_ref().map(|sd| sd.lens.nearest((sd.size.0 as f32, sd.size.1 as f32)));
+        // How near the road is at the bottom of the front camera's picture
+        // (without it, only the path in Reverse is drawn).
+        let near = self_driving.as_ref().map(|sd| sd.front.map_or(5.0, |f| f.lens.nearest((f.size.0 as f32, f.size.1 as f32))));
         let _ = std::thread::Builder::new().name("export-telemetry".into()).spawn(move || {
             let mut reader = super::source::Telemetry::new();
             for &(segment, t) in frames.iter() {
@@ -893,21 +912,24 @@ fn encode_all(
         // shows does.
         if let (Some(sd), Some(p)) = (self_driving.as_ref(), painter.as_mut()) {
             let accel = ahead.as_ref().map_or(0.0, |a| a.accel);
-            let ribbon = m.as_ref().zip(ahead).and_then(|(m, a)| super::fsd::Ribbon::new(m, a, chevrons));
+            // On the camera that shows it: the front in Drive, the rear in
+            // Reverse.
+            let shown_on = |r: &super::fsd::Ribbon| if r.back { sd.rear } else { sd.front };
+            let ribbon = m.as_ref().zip(ahead).and_then(|(m, a)| super::fsd::Ribbon::new(m, a, chevrons)).filter(|r| shown_on(r).is_some());
             if ribbon.as_ref().is_some_and(|r| r.slowing > 0.0) {
                 chevrons = (chevrons + super::fsd::CHEVRON_RATE / FPS as f32).fract();
             }
             if ribbon != path.0 {
-                if let Some(r) = ribbon.as_ref() {
-                    let picture = super::fsd::paint_ribbon(p, r, sd.lens, sd.size);
+                if let Some((r, on)) = ribbon.as_ref().and_then(|r| Some((r, shown_on(r)?))) {
+                    let picture = super::fsd::paint_ribbon(p, r, on.lens, on.size);
                     path.1 = Some(compositor.overlay(&picture, path.1.take()));
                 }
                 path.0 = ribbon;
             }
-            if sd.view.hud {
+            if let Some(front) = sd.front.filter(|_| sd.view.hud) {
                 let hud = super::fsd::Hud::new(&sd.view, m.as_ref(), accel, blink_ms);
                 if readout.as_ref().map(|(shown, _)| shown) != Some(&hud) {
-                    let picture = super::fsd::paint_hud(p, &hud, sd.size);
+                    let picture = super::fsd::paint_hud(p, &hud, front.size, sd.view.hud_scale);
                     let old = readout.take().map(|(_, o)| o);
                     readout = Some((hud, compositor.overlay(&picture, old)));
                 }
@@ -958,12 +980,13 @@ fn encode_all(
         // The Self-Driving view under the rest; it stays on its camera (in
         // a preview it is part of the camera's piece).
         if let Some(sd) = self_driving.as_ref() {
-            if let (Some(_), Some(o)) = (path.0.as_ref(), path.1.as_ref()) {
-                overlays.push((o, sd.x, sd.y + super::fsd::ribbon_top(sd.lens, sd.size.1 as f32)));
+            let on = path.0.as_ref().and_then(|r| if r.back { sd.rear } else { sd.front });
+            if let (Some(on), Some(o)) = (on, path.1.as_ref()) {
+                overlays.push((o, on.x, on.y + super::fsd::ribbon_top(on.lens, on.size.1 as f32)));
                 kinds.push(None);
             }
-            if let Some((_, o)) = readout.as_ref() {
-                overlays.push((o, sd.x, sd.y));
+            if let (Some((_, o)), Some(front)) = (readout.as_ref(), sd.front) {
+                overlays.push((o, front.x, front.y));
                 kinds.push(None);
             }
         }

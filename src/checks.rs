@@ -479,15 +479,23 @@ pub fn export_check(dir: &std::path::Path, quality: Option<&str>, speed: Option<
             // The watermark with SENTRY_EXPORT_WATERMARK=1.
             watermark: std::env::var_os("SENTRY_EXPORT_WATERMARK").map(|_| crate::export::overlay::Watermark { corner: crate::export::overlay::Corner::BottomRight, free: None, share: crate::export::overlay::Watermark::SHARE }),
             // The Self-Driving view with SENTRY_EXPORT_SELF_DRIVING=1 (=path:
-            // without the speed and gear); SENTRY_EXPORT_HORIZON and
+            // without the speed and gear); SENTRY_EXPORT_SPEED_SIZE sizes
+            // those (1 the usual); SENTRY_EXPORT_HORIZON and
             // SENTRY_EXPORT_CENTER (shares of the height and width) and
             // SENTRY_EXPORT_FOV (degrees) set its camera.
             self_driving: std::env::var("SENTRY_EXPORT_SELF_DRIVING").ok().map(|v| crate::export::fsd::SelfDriving {
                 hud: v != "path",
+                hud_scale: std::env::var("SENTRY_EXPORT_SPEED_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
                 metric: false,
                 horizon: std::env::var("SENTRY_EXPORT_HORIZON").ok().and_then(|v| v.parse().ok()),
                 center: std::env::var("SENTRY_EXPORT_CENTER").ok().and_then(|v| v.parse().ok()),
                 fov: std::env::var("SENTRY_EXPORT_FOV").ok().and_then(|v| v.parse().ok()),
+                // In Reverse on the rear camera unless SENTRY_EXPORT_REVERSE=0;
+                // SENTRY_EXPORT_REAR_HORIZON, _CENTER and _FOV set that camera.
+                reverse: std::env::var("SENTRY_EXPORT_REVERSE").map_or(true, |v| v != "0"),
+                rear_horizon: std::env::var("SENTRY_EXPORT_REAR_HORIZON").ok().and_then(|v| v.parse().ok()),
+                rear_center: std::env::var("SENTRY_EXPORT_REAR_CENTER").ok().and_then(|v| v.parse().ok()),
+                rear_fov: std::env::var("SENTRY_EXPORT_REAR_FOV").ok().and_then(|v| v.parse().ok()),
             }),
             // A zone over the middle of every camera with SENTRY_EXPORT_BLUR=1.
             blur_zones: if std::env::var_os("SENTRY_EXPORT_BLUR").is_some() { cameras.iter().map(|c| crate::export::blur::BlurZone::starting(*c)).collect() } else { Vec::new() },

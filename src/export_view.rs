@@ -168,15 +168,24 @@ pub enum ExportMsg {
     MapCorner(usize),
     Watermark(bool),
     WatermarkCorner(usize),
-    /// The Self-Driving view, its speed and gear, and the front camera's
-    /// horizon and centre (shares of its height and width) and angle
-    /// (degrees), or all three back to the footage's usual.
+    /// The Self-Driving view, its speed and gear and their size (an index
+    /// into DashSizes::STEPS), its Advanced settings opened or closed, and
+    /// the front camera's horizon and centre (shares of its height and
+    /// width) and angle (degrees), or all three back to the footage's usual;
+    /// the path in Reverse, and the rear camera's the same.
     SelfDriving(bool),
     SelfDrivingSpeed(bool),
+    SelfDrivingSize(usize),
+    SelfDrivingAdvanced,
     Horizon(f32),
     Center(f32),
     CameraAngle(f32),
     ResetCamera,
+    SelfDrivingReverse(bool),
+    RearHorizon(f32),
+    RearCenter(f32),
+    RearAngle(f32),
+    ResetRearCamera,
     Format(Format),
     Formats([Support; 3]),
     Preview(Arc<Result<job::Preview, String>>),
@@ -292,10 +301,19 @@ pub struct Export {
     pub wm_corner: Corner,
     pub wm_free: Option<(f32, f32)>,
     /// The Self-Driving view on the front camera (see export::fsd): on,
-    /// with the speed and gear, and the camera's horizon, centre and
-    /// angle where they were set (None: the footage's usual).
+    /// with the speed and gear (and their size), and the camera's horizon,
+    /// centre and angle where they were set (None: the footage's usual),
+    /// shown under Advanced when it's open.
     pub self_driving: bool,
     pub sd_speed: bool,
+    pub sd_scale: f32,
+    pub sd_advanced: bool,
+    /// The path in Reverse on the rear camera, and that camera's horizon,
+    /// centre and angle where they were set.
+    pub sd_reverse: bool,
+    pub sd_rear_horizon: Option<f32>,
+    pub sd_rear_center: Option<f32>,
+    pub sd_rear_angle: Option<f32>,
     pub sd_horizon: Option<f32>,
     pub sd_center: Option<f32>,
     pub sd_angle: Option<f32>,
@@ -376,6 +394,12 @@ impl Default for Export {
             wm_free: None,
             self_driving: false,
             sd_speed: true,
+            sd_scale: 1.0,
+            sd_advanced: false,
+            sd_reverse: true,
+            sd_rear_horizon: None,
+            sd_rear_center: None,
+            sd_rear_angle: None,
             sd_horizon: None,
             sd_center: None,
             sd_angle: None,
@@ -413,6 +437,18 @@ impl Export {
 
     pub fn running(&self) -> bool {
         matches!(self.state, State::Running { .. } | State::Choosing)
+    }
+
+    /// The dashboard and the Self-Driving view are one or the other: turning
+    /// one on turns the other off.
+    fn set_dashboard(&mut self, on: bool) {
+        self.dashboard = on;
+        self.self_driving &= !on;
+    }
+
+    fn set_self_driving(&mut self, on: bool) {
+        self.self_driving = on;
+        self.dashboard &= !on;
     }
 
     /// 0..1 while an export runs.
@@ -651,7 +687,18 @@ impl App {
     /// The Self-Driving view as set up (None when it's off).
     fn export_self_driving(&self) -> Option<SelfDriving> {
         let e = &self.export;
-        e.self_driving.then_some(SelfDriving { hud: e.sd_speed, metric: self.settings.metric, horizon: e.sd_horizon, center: e.sd_center, fov: e.sd_angle })
+        e.self_driving.then_some(SelfDriving {
+            hud: e.sd_speed,
+            hud_scale: e.sd_scale,
+            metric: self.settings.metric,
+            horizon: e.sd_horizon,
+            center: e.sd_center,
+            fov: e.sd_angle,
+            reverse: e.sd_reverse,
+            rear_horizon: e.sd_rear_horizon,
+            rear_center: e.sd_rear_center,
+            rear_fov: e.sd_rear_angle,
+        })
     }
 
     /// The minimap as set up (None when it's off).
@@ -817,10 +864,16 @@ impl App {
                 | ExportMsg::WatermarkCorner(_)
                 | ExportMsg::SelfDriving(_)
                 | ExportMsg::SelfDrivingSpeed(_)
+                | ExportMsg::SelfDrivingSize(_)
                 | ExportMsg::Horizon(_)
                 | ExportMsg::Center(_)
                 | ExportMsg::CameraAngle(_)
                 | ExportMsg::ResetCamera
+                | ExportMsg::SelfDrivingReverse(_)
+                | ExportMsg::RearHorizon(_)
+                | ExportMsg::RearCenter(_)
+                | ExportMsg::RearAngle(_)
+                | ExportMsg::ResetRearCamera
                 | ExportMsg::SaveZone
                 | ExportMsg::RemoveZone(_)
                 | ExportMsg::RestoreZones
@@ -962,8 +1015,15 @@ impl App {
                     self.export.watermark = self.settings.export_watermark;
                     self.export.wm_corner = Corner::from_key(&self.settings.export_watermark_position).unwrap_or(Corner::BottomRight);
                     self.export.wm_free = self.settings.export_watermark_free;
-                    self.export.self_driving = self.settings.export_self_driving;
+                    // Both may have been saved on before they were one or
+                    // the other: the Self-Driving view, the newer, stays on.
+                    self.export.set_self_driving(self.settings.export_self_driving);
                     self.export.sd_speed = self.settings.export_self_driving_hud;
+                    self.export.sd_scale = self.settings.export_self_driving_hud_scale as f32;
+                    self.export.sd_reverse = self.settings.export_self_driving_reverse;
+                    self.export.sd_rear_horizon = self.settings.export_self_driving_rear_horizon.map(|x| x as f32);
+                    self.export.sd_rear_center = self.settings.export_self_driving_rear_center.map(|x| x as f32);
+                    self.export.sd_rear_angle = self.settings.export_self_driving_rear_angle.map(|x| x as f32);
                     self.export.sd_horizon = self.settings.export_self_driving_horizon.map(|x| x as f32);
                     self.export.sd_center = self.settings.export_self_driving_center.map(|x| x as f32);
                     self.export.sd_angle = self.settings.export_self_driving_angle.map(|x| x as f32);
@@ -1062,7 +1122,7 @@ impl App {
             }
             ExportMsg::Dashboard(on) => {
                 if !self.export.running() {
-                    self.export.dashboard = on;
+                    self.export.set_dashboard(on);
                 }
             }
             ExportMsg::DashCorner(i) => {
@@ -1181,7 +1241,7 @@ impl App {
             }
             ExportMsg::SelfDriving(on) => {
                 if !self.export.running() {
-                    self.export.self_driving = on;
+                    self.export.set_self_driving(on);
                 }
             }
             ExportMsg::SelfDrivingSpeed(on) => {
@@ -1189,6 +1249,12 @@ impl App {
                     self.export.sd_speed = on;
                 }
             }
+            ExportMsg::SelfDrivingSize(i) => {
+                if let Some(x) = DashSizes::STEPS.get(i).filter(|_| !self.export.running()) {
+                    self.export.sd_scale = *x as f32;
+                }
+            }
+            ExportMsg::SelfDrivingAdvanced => self.export.sd_advanced = !self.export.sd_advanced,
             ExportMsg::Horizon(share) => {
                 let (lo, hi) = SelfDriving::HORIZONS;
                 if !self.export.running() {
@@ -1212,6 +1278,36 @@ impl App {
                     self.export.sd_horizon = None;
                     self.export.sd_center = None;
                     self.export.sd_angle = None;
+                }
+            }
+            ExportMsg::SelfDrivingReverse(on) => {
+                if !self.export.running() {
+                    self.export.sd_reverse = on;
+                }
+            }
+            ExportMsg::RearHorizon(share) => {
+                let (lo, hi) = SelfDriving::REAR_HORIZONS;
+                if !self.export.running() {
+                    self.export.sd_rear_horizon = Some(share.clamp(lo, hi));
+                }
+            }
+            ExportMsg::RearCenter(share) => {
+                let (lo, hi) = SelfDriving::REAR_CENTERS;
+                if !self.export.running() {
+                    self.export.sd_rear_center = Some(share.clamp(lo, hi));
+                }
+            }
+            ExportMsg::RearAngle(degrees) => {
+                let (lo, hi) = SelfDriving::REAR_FOVS;
+                if !self.export.running() {
+                    self.export.sd_rear_angle = Some(degrees.clamp(lo, hi));
+                }
+            }
+            ExportMsg::ResetRearCamera => {
+                if !self.export.running() {
+                    self.export.sd_rear_horizon = None;
+                    self.export.sd_rear_center = None;
+                    self.export.sd_rear_angle = None;
                 }
             }
             ExportMsg::DragDone => {
@@ -1373,9 +1469,14 @@ impl App {
                 self.settings.export_watermark_free = self.export.wm_free;
                 self.settings.export_self_driving = self.export.self_driving;
                 self.settings.export_self_driving_hud = self.export.sd_speed;
+                self.settings.export_self_driving_hud_scale = self.export.sd_scale as f64;
                 self.settings.export_self_driving_horizon = self.export.sd_horizon.map(|x| (x as f64 * 1000.0).round() / 1000.0);
                 self.settings.export_self_driving_center = self.export.sd_center.map(|x| (x as f64 * 1000.0).round() / 1000.0);
                 self.settings.export_self_driving_angle = self.export.sd_angle.map(|x| x.round() as f64);
+                self.settings.export_self_driving_reverse = self.export.sd_reverse;
+                self.settings.export_self_driving_rear_horizon = self.export.sd_rear_horizon.map(|x| (x as f64 * 1000.0).round() / 1000.0);
+                self.settings.export_self_driving_rear_center = self.export.sd_rear_center.map(|x| (x as f64 * 1000.0).round() / 1000.0);
+                self.settings.export_self_driving_rear_angle = self.export.sd_rear_angle.map(|x| x.round() as f64);
                 self.settings.export_map_free = self.export.map_free;
                 self.settings.export_timestamp_free = self.export.ts_free;
                 self.settings.export_timestamp_scale = Some(self.export.ts_scale as f64);
@@ -1774,25 +1875,39 @@ impl App {
         }
         let telemetry = self.front_telemetry();
         let wall = self.player.wall_clock();
-        // The Self-Driving view on the front camera, under the rest: the
-        // path from what's playing (once the clip's telemetry has been
-        // read) and the speed and gear.
-        if let (Some(view), Some(item)) = (self.export_self_driving(), find(Dragged::Camera(Camera::Front))) {
-            let r = of(item);
-            let lens = view.lens(self.export.front_size.unwrap_or((r.width as u32, r.height as u32)));
+        // The Self-Driving view, under the rest: the path from what's
+        // playing (once the clip's telemetry has been read), on the front
+        // camera in Drive and the rear in Reverse (mirrored as it's
+        // shown), and the speed and gear on the front.
+        if let Some(view) = self.export_self_driving() {
+            let front = find(Dragged::Camera(Camera::Front)).map(|item| {
+                let r = of(item);
+                (r, view.lens(self.export.front_size.unwrap_or((r.width as u32, r.height as u32))))
+            });
+            let mirror = self.settings.mirror_cameras && Camera::Back.mirrored();
+            let rear = find(Dragged::Camera(Camera::Back)).filter(|_| view.reverse).map(|item| {
+                let r = of(item);
+                (r, view.rear_lens(self.export.side_size.unwrap_or((r.width as u32, r.height as u32)), mirror))
+            });
             let (segment, secs) = self.player.locate_at(self.player.position());
-            let ahead = telemetry.and_then(|_| fsd::ahead_soon(self.player.segments(), segment, secs, lens.nearest((r.width, r.height))));
+            let near = front.map_or(5.0, |(r, lens)| lens.nearest((r.width, r.height)));
+            let ahead = telemetry.filter(|_| front.is_some() || rear.is_some()).and_then(|_| fsd::ahead_soon(self.player.segments(), segment, secs, near));
             let accel = ahead.as_ref().map_or(0.0, |a| a.accel);
             let run = self.epoch.elapsed().as_secs_f32() * fsd::CHEVRON_RATE;
-            if let Some(ribbon) = telemetry.zip(ahead).and_then(|(m, a)| fsd::Ribbon::new(m, a, run)) {
+            let ribbon = telemetry.zip(ahead).and_then(|(m, a)| fsd::Ribbon::new(m, a, run));
+            let shown = ribbon.and_then(|rb| {
+                let on = if rb.back { rear } else { front }?;
+                Some((rb, on))
+            });
+            if let Some((ribbon, (r, lens))) = shown {
                 let top = fsd::ribbon_top(lens, r.height);
                 let road = iced::Rectangle::new(iced::Point::new(r.x, r.y + top), iced::Size::new(r.width, (r.height - top).max(1.0)));
                 layers = place(layers, road, fsd::ribbon_view(ribbon, lens, (r.width, r.height)));
             }
-            if view.hud {
+            if let Some((r, _)) = front.filter(|_| view.hud) {
                 let hud = fsd::Hud::new(&view, telemetry, accel, self.epoch.elapsed().as_millis() % 700);
-                let strip = iced::Rectangle::new(r.position(), iced::Size::new(r.width, fsd::hud_height(r.height).min(r.height)));
-                layers = place(layers, strip, fsd::hud_view(hud, r.height));
+                let strip = iced::Rectangle::new(r.position(), iced::Size::new(r.width, fsd::hud_height(r.height, view.hud_scale).min(r.height)));
+                layers = place(layers, strip, fsd::hud_view(hud, r.height, view.hud_scale));
             }
         }
         // Tesla Mobile's bars, where they are.
@@ -2169,14 +2284,53 @@ impl App {
                 t("ui.export.selfDrivingSpeedDesc"),
                 toggler(e.sd_speed).size(22).on_toggle_maybe((!busy).then_some(|b| wrap(ExportMsg::SelfDrivingSpeed(b)))).style(theme::toggle).into(),
             )));
+            // Their size: the dashboard's sizes.
+            if e.sd_speed {
+                let steps: Vec<String> = DashSizes::STEPS.iter().map(|x| format!("{}%", (x * 100.0).round())).collect();
+                let step = DashSizes::STEPS.iter().position(|s| (*s as f32 - e.sd_scale).abs() < 0.01).unwrap_or(1);
+                overlays = overlays.push(sub(sub(column![
+                    text(t("ui.export.selfDrivingSize")).size(12).font(theme::medium(theme::INTER)),
+                    segmented(steps, step, !busy, ExportMsg::SelfDrivingSize),
+                    text(t("ui.export.selfDrivingSizeDesc")).size(10).color(theme::TEXT_MUTED),
+                ]
+                .spacing(6)
+                .into())));
+            }
+            // In Reverse, the path on the back camera.
+            overlays = overlays.push(sub(labelled(
+                t("ui.export.selfDrivingReverse"),
+                t("ui.export.selfDrivingReverseDesc"),
+                toggler(e.sd_reverse).size(22).on_toggle_maybe((!busy).then_some(|b| wrap(ExportMsg::SelfDrivingReverse(b)))).style(theme::toggle).into(),
+            )));
+            if e.sd_reverse && !chosen.contains(&Camera::Back) {
+                overlays = overlays.push(sub(sub(info(t("ui.export.selfDrivingNeedsBack").to_string(), theme::WARNING))));
+            }
+            // Advanced, folded until opened: the cameras' lining up.
+            let advanced = button(
+                row![
+                    text(t("ui.export.selfDrivingAdvanced")).size(12).font(theme::medium(theme::INTER)),
+                    space().width(Length::Fill),
+                    svg_icon(if e.sd_advanced { CHEVRON_UP_SVG } else { CHEVRON_DOWN_SVG }, 12.0, theme::TEXT_MUTED),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 0])
+            .width(Length::Fill)
+            .style(|_, _| button::Style { text_color: theme::TEXT, ..button::Style::default() })
+            .on_press(wrap(ExportMsg::SelfDrivingAdvanced));
+            overlays = overlays.push(sub(advanced.into()));
+        }
+        if e.self_driving && e.sd_advanced {
+            let mut camera = column![].spacing(8);
             // The front camera: where its horizon is, where straight ahead
             // is in it, and how wide it sees (the footage's usual until moved).
             let footage = e.front_size.unwrap_or((2896, 1876));
             let horizon = e.sd_horizon.unwrap_or_else(|| SelfDriving::usual_horizon(footage));
             let center = e.sd_center.unwrap_or(0.5);
             let angle = e.sd_angle.unwrap_or_else(|| SelfDriving::usual_fov(footage));
+            // `desc`: "" for none (the back camera's are the front's).
             let slide = |label: &'static str, desc: &'static str, value: f32, shown: String, (lo, hi): (f32, f32), step: f32, set: fn(f32) -> ExportMsg| {
-                sub(column![
+                let mut c = column![
                     row![
                         text(t(label)).size(12).font(theme::medium(theme::INTER)),
                         space().width(Length::Fill),
@@ -2184,17 +2338,40 @@ impl App {
                     ]
                     .align_y(Alignment::Center),
                     iced::widget::slider(lo..=hi, value, move |v| wrap(set(v))).step(step).style(theme::settings_slider),
-                    text(t(desc)).size(10).color(theme::TEXT_MUTED),
                 ]
-                .spacing(6)
-                .into())
+                .spacing(6);
+                if !desc.is_empty() {
+                    c = c.push(text(t(desc)).size(10).color(theme::TEXT_MUTED));
+                }
+                sub(c.into())
             };
-            overlays = overlays.push(slide("ui.export.selfDrivingHorizon", "ui.export.selfDrivingHorizonDesc", horizon, format!("{:.0}%", horizon * 100.0), SelfDriving::HORIZONS, 0.005, ExportMsg::Horizon));
-            overlays = overlays.push(slide("ui.export.selfDrivingCenter", "ui.export.selfDrivingCenterDesc", center, format!("{:.1}%", center * 100.0), SelfDriving::CENTERS, 0.002, ExportMsg::Center));
-            overlays = overlays.push(slide("ui.export.selfDrivingAngle", "ui.export.selfDrivingAngleDesc", angle, format!("{angle:.0}°"), SelfDriving::FOVS, 1.0, ExportMsg::CameraAngle));
-            if e.sd_horizon.is_some() || e.sd_center.is_some() || e.sd_angle.is_some() {
-                overlays = overlays.push(sub(secondary(t("ui.settings.reset"), (!busy).then_some(wrap(ExportMsg::ResetCamera)))));
+            // With the path in Reverse, each camera's under its name.
+            let heading = |c: Camera| text(c.label()).size(11).font(theme::semibold(theme::INTER)).color(theme::TEXT_SECONDARY);
+            if e.sd_reverse {
+                camera = camera.push(heading(Camera::Front));
             }
+            camera = camera.push(slide("ui.export.selfDrivingHorizon", "ui.export.selfDrivingHorizonDesc", horizon, format!("{:.0}%", horizon * 100.0), SelfDriving::HORIZONS, 0.005, ExportMsg::Horizon));
+            camera = camera.push(slide("ui.export.selfDrivingCenter", "ui.export.selfDrivingCenterDesc", center, format!("{:.1}%", center * 100.0), SelfDriving::CENTERS, 0.002, ExportMsg::Center));
+            camera = camera.push(slide("ui.export.selfDrivingAngle", "ui.export.selfDrivingAngleDesc", angle, format!("{angle:.0}°"), SelfDriving::FOVS, 1.0, ExportMsg::CameraAngle));
+            if e.sd_horizon.is_some() || e.sd_center.is_some() || e.sd_angle.is_some() {
+                camera = camera.push(sub(secondary(t("ui.settings.reset"), (!busy).then_some(wrap(ExportMsg::ResetCamera)))));
+            }
+            // The back camera, the same (a fisheye: its horizon is where it
+            // meets the road straight back).
+            if e.sd_reverse {
+                let footage = e.side_size.unwrap_or((1280, 960));
+                let horizon = e.sd_rear_horizon.unwrap_or_else(|| SelfDriving::usual_rear_horizon(footage));
+                let center = e.sd_rear_center.unwrap_or(0.5);
+                let angle = e.sd_rear_angle.unwrap_or_else(|| SelfDriving::usual_rear_fov(footage));
+                camera = camera.push(heading(Camera::Back));
+                camera = camera.push(slide("ui.export.selfDrivingHorizon", "", horizon, format!("{:.0}%", horizon * 100.0), SelfDriving::REAR_HORIZONS, 0.005, ExportMsg::RearHorizon));
+                camera = camera.push(slide("ui.export.selfDrivingCenter", "", center, format!("{:.1}%", center * 100.0), SelfDriving::REAR_CENTERS, 0.002, ExportMsg::RearCenter));
+                camera = camera.push(slide("ui.export.selfDrivingAngle", "", angle, format!("{angle:.0}°"), SelfDriving::REAR_FOVS, 1.0, ExportMsg::RearAngle));
+                if e.sd_rear_horizon.is_some() || e.sd_rear_center.is_some() || e.sd_rear_angle.is_some() {
+                    camera = camera.push(sub(secondary(t("ui.settings.reset"), (!busy).then_some(wrap(ExportMsg::ResetRearCamera)))));
+                }
+            }
+            overlays = overlays.push(sub(camera.into()));
         }
         overlays = overlays.push(labelled(
             t("ui.export.minimap"),
@@ -3013,6 +3190,13 @@ mod tests {
                 }
             }
         }
+        // SENTRY_DIALOG_SELF_DRIVING (with or without clips): the
+        // Self-Driving view's settings; SENTRY_DIALOG_ADVANCED: its
+        // Advanced settings open.
+        if std::env::var_os("SENTRY_DIALOG_SELF_DRIVING").is_some() {
+            app.export.set_self_driving(true);
+        }
+        app.export.sd_advanced = std::env::var_os("SENTRY_DIALOG_ADVANCED").is_some();
         // SENTRY_DIALOG_PLAYING: the editor playing (live overlays; the
         // video itself is a shader, which this painter leaves out).
         if std::env::var_os("SENTRY_DIALOG_PLAYING").is_some() {
@@ -3516,6 +3700,27 @@ mod tests {
         eprintln!("before {before:?}\nafter {after:?}");
         let _ = std::fs::remove_dir_all(&home);
         assert!(!seen.borrow().is_empty() && after.as_ref().is_some_and(|p| p[0].1 > 0.6), "clicking corners in the app made no zone");
+    }
+
+    /// The dashboard and the Self-Driving view: turning one on turns the
+    /// other off, and turning one off leaves the other as it was.
+    #[test]
+    fn dashboard_or_self_driving() {
+        let mut e = super::Export::default();
+        e.set_dashboard(true);
+        assert!(e.dashboard && !e.self_driving);
+        e.set_self_driving(true);
+        assert!(e.self_driving && !e.dashboard);
+        e.set_dashboard(true);
+        assert!(e.dashboard && !e.self_driving);
+        e.set_self_driving(false);
+        assert!(e.dashboard && !e.self_driving);
+        e.set_dashboard(false);
+        assert!(!e.dashboard && !e.self_driving);
+        // Both saved on: the Self-Driving view, loaded last, wins.
+        e.dashboard = true;
+        e.set_self_driving(true);
+        assert!(e.self_driving && !e.dashboard);
     }
 
     #[test]
