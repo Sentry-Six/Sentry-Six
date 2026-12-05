@@ -13,7 +13,8 @@
 //! turned before the car did; all of it from the wheel, it showed nothing
 //! of the road ahead.) The path is blue while Self-Driving or Autosteer
 //! steers and grey while the driver does, and chevrons run down it towards
-//! the car while it slows.
+//! the car while it slows. It shows only while the car moves: it fades out
+//! once the car has stopped and back in as it moves off (see `STILL_FADE`).
 //!
 //! The road is taken to be flat, and the camera to look straight ahead from
 //! `CAMERA_HEIGHT` up: on a crest or in a dip the path floats or sinks a
@@ -202,6 +203,13 @@ const HANDOVER: (f64, f64) = (0.35, 0.65);
 const REACH: (f64, f64) = (7.0, 32.0);
 /// In Reverse: the car crawls, and the rear camera sees only a few metres.
 const REACH_BACK: (f64, f64) = (5.0, 10.0);
+/// The path shows only while the car moves: once it has stopped the path
+/// fades out over this long, in seconds, and before it moves off fades
+/// back in over as long.
+const STILL_FADE: f64 = 0.5;
+/// Slower than this, in m/s, the car is still (stopped, it says exactly 0;
+/// the slowest it says moving, in steps of 0.022).
+const STILL: f64 = 0.01;
 /// Every other frame's telemetry is read (18 a second; the heading changes
 /// 10 times a second).
 const STRIDE: usize = 2;
@@ -467,6 +475,9 @@ pub struct Ahead {
     pub accel: f32,
     /// In Reverse.
     pub back: bool,
+    /// How much of the path shows, 0 to 1: none once the car has been
+    /// still a moment (see `STILL_FADE`).
+    pub shown: f32,
 }
 
 /// The path from the car `t` seconds into `clip`, as far as it drives in
@@ -477,7 +488,8 @@ pub struct Ahead {
 /// ahead the road is at the bottom of the front camera's picture
 /// (`Lens::nearest`). In Reverse, the same back from the bumper as the
 /// rear camera sees it, as far as the car reverses before it stops to go
-/// forward. None without telemetry there.
+/// forward. Shown while the car moves, fading out once it stops (see
+/// `Ahead::shown`). None without telemetry there.
 fn ahead(clip: &Series, next: Option<&Series>, t: f64, near: f64) -> Option<Ahead> {
     let now = clip.at(t)?;
     let (near, (shortest, longest)) = if now.back { (BUMPER as f64, REACH_BACK) } else { (near, REACH) };
@@ -570,7 +582,17 @@ fn ahead(clip: &Series, next: Option<&Series>, t: f64, near: f64) -> Option<Ahea
     // The speed's change over the 0.7 s around now (or what there is of it).
     let (before, after) = (clip.at(t - 0.35).unwrap_or(now), clip.at(t + 0.35).unwrap_or(now));
     let accel = if after.t > before.t + 0.05 { (after.speed - before.speed) / (after.t - before.t) } else { 0.0 };
-    Some(Ahead { points, accel: accel as f32, back: now.back })
+    // Faded by how long the car has been still, or will be until it moves
+    // off: the nearest moment it moves, before or after. A car going
+    // straight from Reverse into Drive is moving either side of the moment
+    // it says 0, so the path stays.
+    let moving = |s: Option<Sample>| s.is_some_and(|s| s.speed > STILL);
+    let still = (0..=(STILL_FADE / STEP).round() as usize).map(|k| k as f64 * STEP).find(|d| moving(later(t + d)) || moving(clip.at(t - d)));
+    let shown = still.map_or(0.0, |d| {
+        let x = (1.0 - d / STILL_FADE).clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    });
+    Some(Ahead { points, accel: accel as f32, back: now.back, shown: shown as f32 })
 }
 
 /// Minute `segment`'s front clip.
@@ -616,25 +638,30 @@ pub struct Ribbon {
     pub phase: f32,
     /// In Reverse: on the rear camera.
     pub back: bool,
+    /// How much of it shows, 0 to 1 (see `Ahead::shown`).
+    pub shown: f32,
 }
 
 impl Ribbon {
     /// The path for a frame with telemetry `m`: in Drive on the front
-    /// camera, in Reverse on the rear. `phase`: see `Ribbon::phase`.
+    /// camera, in Reverse on the rear, while the car moves. `phase`: see
+    /// `Ribbon::phase`.
     pub fn new(m: &SeiMetadata, ahead: Ahead, phase: f32) -> Option<Ribbon> {
         let back = match m.gear_state {
             1 => false,
             2 => true,
             _ => return None,
         };
-        if back != ahead.back || ahead.points.len() < 2 {
+        // In sixteenths, so a still car's frames are drawn once.
+        let shown = (ahead.shown.clamp(0.0, 1.0) * 16.0).round() / 16.0;
+        if back != ahead.back || ahead.points.len() < 2 || shown <= 0.0 {
             return None;
         }
         // Chevrons from 0.4 m/s² of slowing, full by 1.1 (in sixteenths, so
         // a steady frame is drawn once).
         let x = ((-ahead.accel - 0.4) / 0.7).clamp(0.0, 1.0);
         let slowing = ((x * x * (3.0 - 2.0 * x)) * 16.0).round() / 16.0;
-        Some(Ribbon { points: ahead.points, engaged: matches!(m.autopilot_state, 1 | 2), slowing, phase: if slowing > 0.0 { (phase.rem_euclid(1.0) * 64.0).round() / 64.0 } else { 0.0 }, back })
+        Some(Ribbon { points: ahead.points, engaged: matches!(m.autopilot_state, 1 | 2), slowing, phase: if slowing > 0.0 { (phase.rem_euclid(1.0) * 64.0).round() / 64.0 } else { 0.0 }, back, shown })
     }
 }
 
@@ -756,6 +783,9 @@ impl<M> canvas::Program<M> for RibbonView {
         // at once and the path seems to stop dead.
         const FADE: f32 = 0.45;
         let color = if self.ribbon.engaged { PATH_BLUE } else { PATH_GREY };
+        // All of it fainter as the car stops or moves off.
+        let shown = self.ribbon.shown;
+        let color = Color { a: color.a * shown, ..color };
         let middle: Vec<Point> = left.iter().zip(&right).map(|(l, r)| Point::new((l.x + r.x) / 2.0, (l.y + r.y) / 2.0)).collect();
         let last = middle.len() - 1;
         // Its length in the picture: from the far end back to the bottom edge.
@@ -845,7 +875,7 @@ impl<M> canvas::Program<M> for RibbonView {
                             p.close();
                         });
                         // Fading out with the path.
-                        f.fill(&band, fading(Color { a: 0.55 * self.ribbon.slowing, ..dark }));
+                        f.fill(&band, fading(Color { a: 0.55 * self.ribbon.slowing * shown, ..dark }));
                     }
                 }
                 s *= RATIO;
@@ -1219,6 +1249,34 @@ mod tests {
         assert!((Line::new(&a.points).length() - 7.0).abs() < 0.05 && a.accel.abs() < 0.01);
         let (x, z) = end(&a);
         assert!((x - 10.0 * (1.0 - 0.7f32.cos())).abs() < 0.1 && (z - 10.0 * 0.7f32.sin()).abs() < 0.1, "{x} {z}");
+        // Though stopped that long, none of it shows.
+        assert_eq!(a.shown, 0.0);
+    }
+
+    /// The path shows while the car moves: it fades out over `STILL_FADE`
+    /// once the car has stopped, and back in over as long before it moves
+    /// off; a car that goes straight from Reverse into Drive keeps it.
+    #[test]
+    fn it_disappears_while_the_car_is_still() {
+        // 3 m/s, stopped from 2 s to 5 s, then 3 m/s again.
+        let s = series(8.0, false, |t| (if (2.0..5.0).contains(&t) { 0.0 } else { 3.0 }, 0.0, 0.0));
+        let shown = |t: f64| ahead(&s, None, t, NEAR).unwrap().shown;
+        assert_eq!((shown(1.0), shown(6.0)), (1.0, 1.0));
+        // Fading out once stopped, gone by `STILL_FADE` later.
+        let (a, b) = (shown(2.15), shown(2.35));
+        assert!(1.0 > a && a > b && b > 0.0, "{a} {b}");
+        assert_eq!((shown(2.6), shown(3.5), shown(4.4)), (0.0, 0.0, 0.0));
+        // Back in before it moves off.
+        let (a, b) = (shown(4.65), shown(4.85));
+        assert!(0.0 < a && a < b && b < 1.0, "{a} {b}");
+        // Not drawn at all while it's gone.
+        let gear = SeiMetadata { gear_state: 1, ..Default::default() };
+        assert!(Ribbon::new(&gear, ahead(&s, None, 3.5, NEAR).unwrap(), 0.0).is_none());
+        assert!(Ribbon::new(&gear, ahead(&s, None, 2.3, NEAR).unwrap(), 0.0).is_some_and(|r| r.shown > 0.0 && r.shown < 1.0));
+        // From 1 m/s back to 1 m/s forward, 0 for one frame on the way.
+        let s = series_in(|t| if t < 2.0 { 2 } else { 1 }, 4.0, false, |t| (t - 2.0, 0.0, 0.0));
+        let a = ahead(&s, None, 2.0, NEAR).unwrap();
+        assert!(a.shown > 0.9, "{}", a.shown);
     }
 
     #[test]
@@ -1233,7 +1291,7 @@ mod tests {
     }
 
     fn ribbon(points: Vec<(f32, f32)>, engaged: bool, slowing: f32) -> Ribbon {
-        Ribbon { points, engaged, slowing, phase: 0.25, back: false }
+        Ribbon { points, engaged, slowing, phase: 0.25, back: false, shown: 1.0 }
     }
 
     /// Reversing with the wheel turned right, the back of the car swings
@@ -1278,7 +1336,7 @@ mod tests {
     /// and in neither when parked or in Neutral.
     #[test]
     fn reverse_on_the_rear_camera() {
-        let path = |back| Ahead { points: vec![(0.0, 0.0), (0.0, 5.0)], accel: 0.0, back };
+        let path = |back| Ahead { points: vec![(0.0, 0.0), (0.0, 5.0)], accel: 0.0, back, shown: 1.0 };
         let gear = |g| SeiMetadata { gear_state: g, ..Default::default() };
         assert!(Ribbon::new(&gear(2), path(true), 0.0).is_some_and(|r| r.back));
         assert!(Ribbon::new(&gear(1), path(false), 0.0).is_some_and(|r| !r.back));
