@@ -1115,6 +1115,22 @@ pub fn day_select(_: &Theme, status: pick_list::Status) -> pick_list::Style {
     }
 }
 
+/// The day filter's list of dates: the pill's dark glass, rounded, the
+/// date under the pointer lit as the editor's choices are.
+pub fn day_menu(_: &Theme) -> iced::overlay::menu::Style {
+    iced::overlay::menu::Style {
+        background: rgba(12, 16, 28, 0.98).into(),
+        border: Border { color: white(0.14), width: 1.0, radius: 10.0.into() },
+        text_color: TEXT,
+        selected_text_color: ACCENT,
+        selected_background: Color { a: 0.16, ..ACCENT }.into(),
+        shadow: Shadow { color: black(0.5), offset: Vector::new(0.0, 6.0), blur_radius: 18.0 },
+    }
+}
+
+/// How tall the list of dates is: about a dozen, the rest scrolled to.
+pub const DAY_MENU_HEIGHT: f32 = 250.0;
+
 /// A hover label on a control, as earlier versions' title text: small text
 /// on a dark rounded box, after a short pause.
 pub fn tip<'a, M: 'a>(content: impl Into<iced::Element<'a, M>>, label: impl Into<String>, position: iced::widget::tooltip::Position) -> iced::Element<'a, M> {
