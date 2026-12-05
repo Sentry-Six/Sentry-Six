@@ -952,7 +952,7 @@ fn encode_all(
                 let signature = state.signature(d.metric);
                 if dash.as_ref().map(|(s, _)| s) != Some(&signature) {
                     let picture = match (d.style, layout.dashboard) {
-                        (super::overlay::DashStyle::TeslaMobile, Some(r)) => super::tesla_mobile::paint_data(p, r.w as u32, r.h as u32, &state, d.metric, !d.bar_on_top(), (d.sizes.label, d.sizes.value)),
+                        (super::overlay::DashStyle::TeslaMobile, Some(r)) => super::tesla_mobile::paint_data(p, r.w as u32, r.h as u32, &state, d.metric, !d.bar_on_top(), (d.sizes.text, d.sizes.text)),
                         _ => d.paint(p, &state, layout.grid.0),
                     };
                     if capture.is_some() {

@@ -147,10 +147,9 @@ pub enum ExportMsg {
     DashCorner(usize),
     DashStyle(usize),
     Bar(usize),
-    /// The dashboard's Label Size, Value Size and Tesla Mobile's date bar
-    /// size (indexes into DashSizes::STEPS).
-    LabelSize(usize),
-    ValueSize(usize),
+    /// The dashboard's Text Size and Tesla Mobile's date bar size
+    /// (indexes into DashSizes::STEPS).
+    TextSize(usize),
     DateSize(usize),
     ZoneCameraMenu,
     ZoneCamera(usize),
@@ -847,8 +846,7 @@ impl App {
                 | ExportMsg::DashStyle(_)
                 | ExportMsg::DashCorner(_)
                 | ExportMsg::Bar(_)
-                | ExportMsg::LabelSize(_)
-                | ExportMsg::ValueSize(_)
+                | ExportMsg::TextSize(_)
                 | ExportMsg::DateSize(_)
                 | ExportMsg::Minimap(_)
                 | ExportMsg::MapCorner(_)
@@ -1027,9 +1025,10 @@ impl App {
                     let bar = |free: Option<(f32, f32)>, share: Option<f64>| free.map(|(x, y)| (x, y, share.unwrap_or(1.0) as f32));
                     self.export.data_bar = bar(self.settings.export_dash_bar_free, self.settings.export_dash_bar_scale);
                     self.export.date_bar = bar(self.settings.export_dash_date_free, self.settings.export_dash_date_scale);
+                    // Text Size: earlier versions' Value Size (their Label
+                    // Size followed it, smaller words beside the numbers).
                     self.export.dash_sizes = DashSizes {
-                        label: self.settings.export_dash_label_scale as f32,
-                        value: self.settings.export_dash_value_scale as f32,
+                        text: self.settings.export_dash_value_scale as f32,
                         date: self.settings.export_dash_date_value_scale as f32,
                     };
                     self.export.timelapse = self.settings.export_timelapse;
@@ -1393,12 +1392,11 @@ impl App {
                     self.export.date_bar = None;
                 }
             }
-            ExportMsg::LabelSize(i) | ExportMsg::ValueSize(i) | ExportMsg::DateSize(i) => {
+            ExportMsg::TextSize(i) | ExportMsg::DateSize(i) => {
                 if let Some(x) = DashSizes::STEPS.get(i).filter(|_| !self.export.running()) {
                     let sizes = &mut self.export.dash_sizes;
                     match m {
-                        ExportMsg::LabelSize(_) => sizes.label = *x as f32,
-                        ExportMsg::ValueSize(_) => sizes.value = *x as f32,
+                        ExportMsg::TextSize(_) => sizes.text = *x as f32,
                         _ => sizes.date = *x as f32,
                     }
                 }
@@ -1472,8 +1470,9 @@ impl App {
                 self.settings.export_dash_bar_scale = self.export.data_bar.map(|b| b.2 as f64);
                 self.settings.export_dash_date_free = self.export.date_bar.map(|(x, y, _)| (x, y));
                 self.settings.export_dash_date_scale = self.export.date_bar.map(|b| b.2 as f64);
-                self.settings.export_dash_label_scale = self.export.dash_sizes.label as f64;
-                self.settings.export_dash_value_scale = self.export.dash_sizes.value as f64;
+                // Text Size, saved as both of earlier versions' sizes.
+                self.settings.export_dash_label_scale = self.export.dash_sizes.text as f64;
+                self.settings.export_dash_value_scale = self.export.dash_sizes.text as f64;
                 self.settings.export_dash_date_value_scale = self.export.dash_sizes.date as f64;
                 self.settings.export_timelapse = self.export.timelapse;
                 self.settings.export_speed = self.export.speed;
@@ -1906,7 +1905,7 @@ impl App {
             }
             if let Some(item) = find(Dragged::Dashboard) {
                 let state = DashState { telemetry: telemetry.cloned(), time: String::new(), steering: self.steering, blink_ms: self.epoch.elapsed().as_millis() % 700 };
-                layers = place(layers, of(item), crate::export::tesla_mobile::data_bar(state, self.metric(), !d.bar_on_top(), (d.sizes.label, d.sizes.value)));
+                layers = place(layers, of(item), crate::export::tesla_mobile::data_bar(state, self.metric(), !d.bar_on_top(), (d.sizes.text, d.sizes.text)));
             }
         }
         // The time.
@@ -1917,7 +1916,7 @@ impl App {
         if let (Some(d), Some(item)) = (dashboard.filter(|d| d.style == DashStyle::Compact), find(Dragged::Dashboard)) {
             let r = of(item);
             let inner = r.width / 650.0;
-            let dash = crate::dashboard::Dash { label: d.sizes.label, value: d.sizes.value, ..self.dash(inner) };
+            let dash = crate::dashboard::Dash { label: d.sizes.text, value: d.sizes.text, ..self.dash(inner) };
             layers = place(layers, r, Dashboard::bar(crate::dashboard::compact(dash), d.glass > 0.0, r.height, 6.0 * inner));
         }
         // The map following the car: playback's map at this size (its 260 px
@@ -2238,8 +2237,8 @@ impl App {
                 let (place, lit) = if e.dash_free.is_some() { (t("ui.export.customPosition"), None) } else { (t(e.dash_corner.label_key()), Some(e.dash_corner)) };
                 overlays = overlays.push(sub(labelled(t("ui.export.position"), place, corner_pad(&Corner::ALL, lit, !busy, ExportMsg::DashCorner))));
             }
-            // Label Size and Value Size (and Tesla Mobile's date bar), as
-            // earlier versions' editor offered them: 75% to 200%.
+            // Text Size (earlier versions' Label Size and Value Size as
+            // one) and Tesla Mobile's date bar: 75% to 200%.
             let steps: Vec<String> = DashSizes::STEPS.iter().map(|x| format!("{}%", (x * 100.0).round())).collect();
             let step = |x: f32| DashSizes::STEPS.iter().position(|s| (*s as f32 - x).abs() < 0.01).unwrap_or(1);
             let size_row = |label: &'static str, desc: &'static str, current: f32, choose: fn(usize) -> ExportMsg| {
@@ -2251,8 +2250,7 @@ impl App {
                 .spacing(6)
                 .into())
             };
-            overlays = overlays.push(size_row("ui.export.labelSize", "ui.export.labelSizeDesc", e.dash_sizes.label, ExportMsg::LabelSize));
-            overlays = overlays.push(size_row("ui.export.valueSize", "ui.export.valueSizeDesc", e.dash_sizes.value, ExportMsg::ValueSize));
+            overlays = overlays.push(size_row("ui.export.textSize", "ui.export.textSizeDesc", e.dash_sizes.text, ExportMsg::TextSize));
             if e.dash_style == DashStyle::TeslaMobile {
                 overlays = overlays.push(size_row("ui.export.dateBarSize", "ui.export.dateBarSizeDesc", e.dash_sizes.date, ExportMsg::DateSize));
             }

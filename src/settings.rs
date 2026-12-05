@@ -133,7 +133,8 @@ pub struct Settings {
     /// (`exportDashboardLabelScale`, `exportDashboardValueScale`,
     /// `exportDashboardDateLabelScale`, `exportDashboardDateValueScale`:
     /// 0.75, 1, 1.25, 1.5 or 2; 1 by default). The date bar has no
-    /// labels: its Label Size is kept as it was, unused, as there.
+    /// labels: its Label Size is kept as it was, unused, as there. The
+    /// export's one Text Size is read from the Value Size and saved to both.
     pub export_dash_label_scale: f64,
     pub export_dash_value_scale: f64,
     pub export_dash_date_label_scale: f64,
