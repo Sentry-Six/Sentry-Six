@@ -16,6 +16,7 @@ mod drive_list;
 mod drives;
 mod export;
 mod export_view;
+mod file_manager;
 mod geocode;
 mod i18n;
 mod library;
@@ -433,6 +434,11 @@ pub(crate) enum Message {
     Animate,
     /// The pointer over a clip card (for its delete button).
     ClipHover(Option<usize>),
+    PointerMoved(iced::Point),
+    ClipMenu(usize),
+    CloseClipMenu,
+    RevealClip,
+    ClipRevealed(Result<(), String>),
     /// An event's preview picture, decoded (None: none could be made).
     EventPreview(PathBuf, Option<iced::widget::image::Handle>),
     /// Delete an event clip: ask, ask again, then do it.
@@ -586,6 +592,8 @@ struct App {
     /// A folder is being dragged over the window.
     file_hover: bool,
     hovered_clip: Option<usize>,
+    pointer: iced::Point,
+    clip_menu: Option<(PathBuf, iced::Point)>,
     /// Sentry and Saved events' preview pictures, by event folder (None
     /// while one is being made, or when none could be).
     event_previews: std::collections::HashMap<PathBuf, Option<iced::widget::image::Handle>>,
@@ -681,6 +689,8 @@ impl App {
             scanning: false,
             file_hover: false,
             hovered_clip: None,
+            pointer: iced::Point::ORIGIN,
+            clip_menu: None,
             event_previews: std::collections::HashMap::new(),
             delete_confirm: None,
             deleting: false,
@@ -727,9 +737,13 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        if self.dialog_open() {
+            self.clip_menu = None;
+        }
         match message {
             Message::OpenFolder => return pick_folder(self.settings.default_folder.as_ref(), Message::FolderPicked),
             Message::FolderPicked(Some(path)) => {
+                self.clip_menu = None;
                 self.error = None;
                 self.scanning = true;
                 // Only this scan's answer counts if another is still running.
@@ -794,6 +808,7 @@ impl App {
                 return toast;
             }
             Message::PickDay(day) => {
+                self.clip_menu = None;
                 self.day = Some(day.clone());
                 self.items.clear();
                 self.selected = None;
@@ -943,8 +958,12 @@ impl App {
                     self.window_icon = win_icon::apply();
                 }
             }
-            Message::ShowTab(tab) => self.tab = tab,
+            Message::ShowTab(tab) => {
+                self.clip_menu = None;
+                self.tab = tab;
+            }
             Message::TogglePanel => {
+                self.clip_menu = None;
                 // Remembered, as earlier versions did.
                 self.panel_open = !self.panel_open;
                 self.drive_scroll.0 = 0.0;
@@ -1015,6 +1034,9 @@ impl App {
                 self.zoom_badge_timer = false;
             }
             Message::Escape => {
+                if self.clip_menu.take().is_some() {
+                    return Task::none();
+                }
                 if self.privacy_pending() {
                     // The privacy notice cannot be dismissed, only accepted.
                 } else if self.delete_confirm.is_some() {
@@ -1410,6 +1432,27 @@ impl App {
                 if let Some(item) = i.and_then(|i| self.items.get(i)) {
                     return self.event_preview(item.clone());
                 }
+            }
+            Message::PointerMoved(position) => self.pointer = position,
+            Message::ClipMenu(i) if !self.dialog_open() => {
+                if let Some(item) = self.items.get(i) {
+                    self.clip_menu = Some((item.collection.dir.clone(), self.pointer));
+                }
+            }
+            Message::ClipMenu(_) => {}
+            Message::CloseClipMenu => self.clip_menu = None,
+            Message::RevealClip => {
+                if let Some((path, _)) = self.clip_menu.take() {
+                    return Task::perform(
+                        off_thread(move || file_manager::reveal(&path).map_err(|e| e.to_string())),
+                        Message::ClipRevealed,
+                    );
+                }
+            }
+            Message::ClipRevealed(Ok(())) => {}
+            Message::ClipRevealed(Err(error)) => {
+                log::warn!("could not reveal the clip: {error}");
+                return self.notify(i18n::t("ui.clipBrowser.revealFailed").to_string(), true);
             }
             Message::EventPreview(dir, picture) => {
                 self.event_previews.insert(dir, picture);
@@ -2534,6 +2577,25 @@ impl App {
             theme::set_stacked(self.settings_open);
             app = app.push(update_view::view(dialog, self.update_progress.load(std::sync::atomic::Ordering::Relaxed)));
         }
+        if !dialog_open {
+            if let (Some((_, at)), Some(size)) = (&self.clip_menu, self.window_size) {
+                let label = i18n::t(file_manager::reveal_label_key());
+                let action = button(text(label).size(13))
+                    .padding([6, 12])
+                    .style(theme::context_menu_item)
+                    .on_press(Message::RevealClip);
+                let menu = container(action).padding(4).style(theme::context_menu);
+                let placed = container(menu).padding(Padding {
+                    left: at.x.clamp(0.0, (size.width - 180.0).max(0.0)),
+                    top: at.y.clamp(0.0, (size.height - 40.0).max(0.0)),
+                    ..Padding::ZERO
+                });
+                let dismiss = mouse_area(space().width(Length::Fill).height(Length::Fill))
+                    .on_press(Message::CloseClipMenu)
+                    .on_right_press(Message::CloseClipMenu);
+                app = app.push(iced::widget::opaque(stack![dismiss, placed]));
+            }
+        }
         app.into()
     }
 
@@ -2793,10 +2855,12 @@ impl App {
                     .iter()
                     .enumerate()
                     .fold(Column::new().spacing(8), |col, (i, item)| {
-                        col.push(clip_card(
-                            item, i, self.selected == Some(i), self.hovered_clip == Some(i),
-                            self.event_previews.get(&item.collection.dir).cloned().flatten(),
-                        ))
+                        let preview = if self.clip_menu.is_none() {
+                            self.event_previews.get(&item.collection.dir).cloned().flatten()
+                        } else {
+                            None
+                        };
+                        col.push(clip_card(item, i, self.selected == Some(i), self.hovered_clip == Some(i), preview))
                     })
                     .padding([2, 12]),
             )
@@ -3193,6 +3257,10 @@ fn input_event(event: iced::Event, status: iced::event::Status, _window: iced::w
     if let iced::Event::Window(iced::window::Event::CloseRequested | iced::window::Event::Closed) = event {
         applog::end();
     }
+    // Remember window coordinates even when the sidebar captures the move.
+    if let iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) = &event {
+        return Some(Message::PointerMoved(*position));
+    }
     if status == iced::event::Status::Captured {
         return None;
     }
@@ -3210,6 +3278,7 @@ fn input_event(event: iced::Event, status: iced::event::Status, _window: iced::w
             shortcuts::mouse_identifier(button, modifiers).map(|id| Message::Input(id, false))
         }
         iced::Event::Window(iced::window::Event::FileHovered(_)) => Some(Message::FileHovered),
+        iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::CloseClipMenu),
         iced::Event::Window(iced::window::Event::FilesHoveredLeft) => Some(Message::FileHoverLeft),
         iced::Event::Window(iced::window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
         _ => None,
@@ -3278,7 +3347,10 @@ fn clip_card(item: &ClipItem, index: usize, selected: bool, hovered: bool, previ
         );
     }
     let card = button(layers).padding(0).width(Length::Fill).style(theme::clip_card(selected)).on_press(Message::SelectItem(index));
-    let card = mouse_area(card).on_enter(Message::ClipHover(Some(index))).on_exit(Message::ClipHover(None));
+    let card = mouse_area(card)
+        .on_enter(Message::ClipHover(Some(index)))
+        .on_exit(Message::ClipHover(None))
+        .on_right_press(Message::ClipMenu(index));
     if !matches!(item.collection.kind, Kind::Sentry | Kind::Saved) {
         return card.into();
     }
