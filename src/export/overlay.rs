@@ -394,23 +394,25 @@ pub struct Dashboard {
     /// width. None: across the cameras, above or below them.
     pub data_bar: Option<(f32, f32, f32)>,
     pub date_bar: Option<(f32, f32, f32)>,
-    /// Text Size and the date bar's size (0.75 to 2, 1 the usual size).
+    /// Label Size, Value Size and the date bar's size, as earlier versions'
+    /// editor had them (0.75 to 2, 1 the usual size).
     pub sizes: DashSizes,
 }
 
 /// The dashboard's text sizes (see Dashboard::sizes).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DashSizes {
-    /// Its numbers, words and icons: earlier versions' Label Size and
-    /// Value Size, one size now.
-    pub text: f32,
+    /// The small words: the speed's unit and the time.
+    pub label: f32,
+    /// The numbers, icons and main data.
+    pub value: f32,
     /// Tesla Mobile's date bar text.
     pub date: f32,
 }
 
 impl Default for DashSizes {
     fn default() -> Self {
-        DashSizes { text: 1.0, date: 1.0 }
+        DashSizes { label: 1.0, value: 1.0, date: 1.0 }
     }
 }
 
@@ -550,8 +552,8 @@ impl Dashboard {
             scale: inner,
             accel: self.accel,
             steering: state.steering,
-            label: self.sizes.text,
-            value: self.sizes.text,
+            label: self.sizes.label,
+            value: self.sizes.value,
         });
         painter.paint_scaled::<()>(Self::bar(dash, self.glass > 0.0, height, 6.0), size, scale)
     }

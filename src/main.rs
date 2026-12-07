@@ -2863,9 +2863,6 @@ impl App {
                 .padding([3, 10])
                 .handle(theme::chevron_handle(14.0))
                 .style(theme::day_select)
-                // Not the whole window: a dozen dates, the rest scrolled to.
-                .menu_height(theme::DAY_MENU_HEIGHT)
-                .menu_style(theme::day_menu)
                 .into();
         }
         let label = self.day.as_deref().map(|d| format.show(d)).unwrap_or_else(|| i18n::t("ui.clipBrowser.selectDate").into());
