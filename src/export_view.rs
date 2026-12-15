@@ -2590,8 +2590,12 @@ fn reveal(path: &std::path::Path) {
         crate::mac::reveal(path);
         Ok(())
     };
+    // Not `explorer /select,`: see src/win_shell.rs.
     #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    let r: std::io::Result<()> = {
+        crate::win_shell::reveal(path);
+        Ok(())
+    };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let r = std::process::Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn();
     if let Err(e) = r {
