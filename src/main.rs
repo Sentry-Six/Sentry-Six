@@ -66,6 +66,7 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::widget::tooltip::Position::{Bottom, Right, Top};
 use iced::{Alignment, Element, Length, Padding, Rectangle, Size, Subscription, Task};
 use library::{Camera, ClipItem, Collection, Kind, GRID};
+use dashboard::{pulse, Layout as DashboardLayout};
 use player::Player;
 use std::path::PathBuf;
 use theme::{bold, icon, semibold, INTER, MONO};
@@ -1125,8 +1126,8 @@ impl App {
                     Change::DashboardEnabled(b) => self.settings.dashboard_enabled = b,
                     Change::MapEnabled(b) => self.settings.map_enabled = b,
                     Change::ShowFsdEvents(b) => self.settings.show_fsd_events = b,
-                    Change::CompactFixed(b) => {
-                        self.settings.compact_fixed = b;
+                    Change::DashboardFixed(b) => {
+                        self.settings.set_dashboard_fixed(b);
                         self.dash_offset = iced::Vector::ZERO;
                     }
                     Change::SavedGlow(b) => self.settings.saved_glow = b,
@@ -1600,13 +1601,15 @@ impl App {
         (0..6).find(|&s| self.tile_rect(s).is_some_and(|r| r.contains(p)))
     }
 
-    /// The compact dashboard box in a tile: 98% wide, 0.8% from the
-    /// bottom, 8% of the tile high but 50-90 px. Returns it and the tile.
+    /// The fixed dashboard and its front camera tile, in window pixels.
     fn dashboard_rect(&self, slot: usize) -> Option<(Rectangle, Rectangle)> {
         let tile = self.tile_rect(slot)?;
-        let w = tile.width * 0.98;
-        let h = (tile.height * 0.08).clamp(50.0, 90.0);
-        let bottom = tile.height * 0.008;
+        let (w, h, bottom) = if self.settings.dashboard_layout == DashboardLayout::Pulse {
+            let w = pulse::SIZE.width.min(tile.width * 0.94).min(tile.height * 1.65);
+            (w, pulse::height(w), tile.height * 0.02)
+        } else {
+            (tile.width * 0.98, (tile.height * 0.08).clamp(50.0, 90.0), tile.height * 0.008)
+        };
         Some((Rectangle { x: tile.x + (tile.width - w) / 2.0, y: tile.y + tile.height - bottom - h, width: w, height: h }, tile))
     }
 
@@ -1664,8 +1667,10 @@ impl App {
                 }
             }
             Menu::DashboardStyle => {
-                self.settings.dashboard_compact = i == 1;
-                self.dash_offset = iced::Vector::ZERO;
+                if let Some(layout) = DashboardLayout::ALL.get(i) {
+                    self.settings.dashboard_layout = *layout;
+                    self.dash_offset = iced::Vector::ZERO;
+                }
             }
             Menu::Accel => {
                 if let Some(m) = dashboard::AccelMode::ALL.get(i) {
@@ -1771,13 +1776,28 @@ impl App {
         }
     }
 
-    /// The front camera's telemetry now.
-    fn front_telemetry(&self) -> Option<&telemetry::SeiMetadata> {
-        let idx = GRID.iter().position(|c| *c == Camera::Front)?;
-        self.player.shown(idx)?.telemetry.as_deref()
+    fn front_picture(&self) -> Option<&player::Shown> {
+        self.player.shown(GRID.iter().position(|c| *c == Camera::Front)?)
     }
 
-    /// What either dashboard shows this frame.
+    /// The front camera's telemetry now.
+    fn front_telemetry(&self) -> Option<&telemetry::SeiMetadata> {
+        self.front_picture()?.telemetry.as_deref()
+    }
+
+    /// Tie the graph to the decoded frame, even while waiting for a seek.
+    fn pulse_trace(&self, range: Option<(export::job::Position, export::job::Position)>) -> pulse::Trace {
+        let Some(frame) = self.front_picture().filter(|s| s.telemetry.is_some()) else { return pulse::Trace::default() };
+        let at = export::job::Position { segment: frame.segment, secs: frame.pts };
+        export::fsd::pulse_trace(self.player.segments(), at, range, false)
+    }
+
+    fn pulse_view(&self, text: f32, range: Option<(export::job::Position, export::job::Position)>) -> Element<'_, Message> {
+        let d = dashboard::Dash { label: text, value: text, ..self.dash(1.0) };
+        pulse::view(d, self.pulse_trace(range).readings)
+    }
+
+    /// What the dashboard shows this frame.
     fn dash(&self, scale: f32) -> dashboard::Dash<'_> {
         dashboard::Dash {
             telemetry: self.front_telemetry(),
@@ -1785,7 +1805,7 @@ impl App {
             time: self
                 .player
                 .wall_clock()
-                .map(|t| if self.settings.dashboard_compact { dashboard::date_and_time(t, self.settings.time_24h, self.settings.date_format) } else { dashboard::time_of_day(t, self.settings.time_24h) })
+                .map(|t| if self.settings.dashboard_layout == DashboardLayout::Compact { dashboard::date_and_time(t, self.settings.time_24h, self.settings.date_format) } else { dashboard::time_of_day(t, self.settings.time_24h) })
                 .unwrap_or_else(|| "--:--".into()),
             metric: self.metric(),
             playing: self.player.is_playing(),
@@ -1823,30 +1843,38 @@ impl App {
         }
     }
 
-    /// Where a floating dashboard starts: the full one top right (20 px in),
-    /// the compact one at the bottom of the front camera.
+    fn dash_size(&self) -> Size {
+        match self.settings.dashboard_layout {
+            DashboardLayout::Default => dashboard::full_size(self.dash_details),
+            DashboardLayout::Compact => dashboard::COMPACT_FLOATING,
+            DashboardLayout::Pulse => pulse::SIZE,
+        }
+    }
+
+    /// Place the full panel at top right and the two overlays at the
+    /// bottom of the front camera.
     fn dash_anchor(&self) -> Option<iced::Point> {
         let window = self.window_size?;
-        if self.settings.dashboard_compact {
+        if self.settings.dashboard_layout != DashboardLayout::Default {
             let slot = self.settings.camera_order.iter().position(|c| *c == Camera::Front)?;
             let tile = self.tile_rect(slot).or_else(|| self.tile_rect(self.focus?))?;
-            let size = dashboard::COMPACT_FLOATING;
+            let size = self.dash_size();
             Some(iced::Point::new(tile.x + (tile.width - size.width) / 2.0, tile.y + tile.height - size.height - 8.0))
         } else {
             Some(iced::Point::new(window.width - 20.0 - dashboard::full_size(false).width, 20.0))
         }
     }
 
-    /// The floating dashboard (full, or compact not fixed to the camera),
+    /// The floating dashboard (any style not fixed to the camera),
     /// in window coordinates, kept on screen above the controls.
     fn floating_dash_rect(&self) -> Option<Rectangle> {
         let s = &self.settings;
-        if s.dock_playback_panels || !self.dashboard_visible() || (s.dashboard_compact && s.compact_fixed) {
+        if s.dock_playback_panels || !self.dashboard_visible() || s.dashboard_fixed() {
             return None;
         }
         let window = self.window_size?;
         let anchor = self.dash_anchor()?;
-        let size = if s.dashboard_compact { dashboard::COMPACT_FLOATING } else { dashboard::full_size(self.dash_details) };
+        let size = self.dash_size();
         let max_x = (window.width - size.width).max(0.0);
         let max_y = (window.height - CONTROLS_HEIGHT - size.height).max(0.0);
         Some(Rectangle {
@@ -1876,7 +1904,10 @@ impl App {
     }
 
     fn dashboard_panel(&self, size: Size) -> Element<'_, Message> {
-        let body: Element<'_, Message> = if self.settings.dashboard_compact {
+        if self.settings.dashboard_layout == DashboardLayout::Pulse {
+            return container(self.pulse_view(1.0, None)).width(size.width).height(size.height).into();
+        }
+        let body: Element<'_, Message> = if self.settings.dashboard_layout == DashboardLayout::Compact {
             dashboard::compact(self.dash((size.width / dashboard::COMPACT_FLOATING.width * 0.74).min(0.74)))
         } else {
             dashboard::full(
@@ -2293,8 +2324,10 @@ impl App {
     fn subscription(&self) -> Subscription<Message> {
         let frames = if self.player.wants_frames() {
             iced::window::frames().map(|_| Message::Tick)
-        } else if self.scanning || self.glow().is_some() || self.privacy_pending() || matches!(self.update, Some(update_view::Dialog::Downloading(_))) {
-            // The spinner and the glow move while paused too.
+        } else if self.scanning || self.glow().is_some() || self.privacy_pending() || matches!(self.update, Some(update_view::Dialog::Downloading(_)))
+            || (self.dashboard_visible() && self.settings.dashboard_layout == DashboardLayout::Pulse && self.pulse_trace(None).pending)
+        {
+            // Keep redrawing a paused frame until its graph has arrived.
             iced::window::frames().map(|_| Message::Animate)
         } else {
             Subscription::none()
@@ -2333,11 +2366,7 @@ impl App {
         let mut panels = column![].spacing(SIDEBAR_PADDING).align_x(Alignment::Center).width(Length::Fill);
         let show_dash = self.dashboard_visible();
         if show_dash {
-            let height = if self.settings.dashboard_compact {
-                dashboard::COMPACT_FLOATING.height
-            } else {
-                dashboard::full_size(self.dash_details).height
-            };
+            let height = if self.settings.dashboard_layout == DashboardLayout::Pulse { pulse::height(inner_width) } else { self.dash_size().height };
             panels = panels.push(self.dashboard_panel(Size::new(inner_width, height)));
         }
         let map_height = inner_width.min(MAP_SIZE);
@@ -2863,6 +2892,9 @@ impl App {
                 .padding([3, 10])
                 .handle(theme::chevron_handle(14.0))
                 .style(theme::day_select)
+                // Not the whole window: a dozen dates, the rest scrolled to.
+                .menu_height(theme::DAY_MENU_HEIGHT)
+                .menu_style(theme::day_menu)
                 .into();
         }
         let label = self.day.as_deref().map(|d| format.show(d)).unwrap_or_else(|| i18n::t("ui.clipBrowser.selectDate").into());
@@ -2890,17 +2922,22 @@ impl App {
                 saturate: GLASS_SATURATE,
             });
             let is_front = camera == library::Camera::Front;
-            let fixed_compact = !self.settings.dock_playback_panels && self.settings.dashboard_enabled && self.settings.dashboard_compact && self.settings.compact_fixed && !self.gm();
-            let dash_rect = if is_front && fixed_compact && self.player.slot_active(idx) { self.dashboard_rect(slot) } else { None };
+            let fixed_dashboard = !self.settings.dock_playback_panels && self.dashboard_visible() && self.settings.dashboard_fixed();
+            let dash_rect = if is_front && fixed_dashboard && self.player.slot_active(idx) { self.dashboard_rect(slot) } else { None };
+            let radius = |rect: Rectangle| if self.settings.dashboard_layout == DashboardLayout::Pulse {
+                pulse::RADIUS * rect.width / pulse::SIZE.width
+            } else {
+                DASH_RADIUS
+            };
             let mut glass2 = dash_rect.map(|(rect, _)| video::Glass {
                 rect,
-                radius: DASH_RADIUS,
+                radius: radius(rect),
                 blur: self.settings.glass_blur,
                 saturate: GLASS_SATURATE,
             });
             // A floating dashboard frosts whatever camera it is over.
             if let Some(rect) = self.floating_dash_rect() {
-                glass2 = Some(video::Glass { rect, radius: DASH_RADIUS, blur: self.settings.glass_blur, saturate: GLASS_SATURATE });
+                glass2 = Some(video::Glass { rect, radius: radius(rect), blur: self.settings.glass_blur, saturate: GLASS_SATURATE });
             }
             // The support chat is glass where it covers this tile.
             if let Some(rect) = self.chat_rect().filter(|r| self.tile_rect(slot).is_some_and(|t| t.intersects(r))) {
@@ -2956,10 +2993,14 @@ impl App {
                 layers = layers.push(container(labels).padding(8));
             }
             if let Some((rect, tile)) = dash_rect.filter(|(r, _)| !dialog.is_some_and(|d| d.intersects(r))) {
-                // The compact dashboard: bottom of the front camera.
-                let dash = dashboard::compact(self.dash((tile.width / 650.0).clamp(0.55, 1.0)));
+                let panel = if self.settings.dashboard_layout == DashboardLayout::Pulse {
+                    self.dashboard_panel(rect.size())
+                } else {
+                    let dash = dashboard::compact(self.dash((tile.width / 650.0).clamp(0.55, 1.0)));
+                    dashboard::frame(dash).width(rect.width).height(rect.height).into()
+                };
                 layers = layers.push(
-                    container(dashboard::frame(dash).width(rect.width).height(rect.height))
+                    container(panel)
                         .width(Length::Fill)
                         .height(Length::Fill)
                         .padding(Padding { bottom: tile.y + tile.height - (rect.y + rect.height), ..Padding::ZERO })
@@ -3358,6 +3399,122 @@ fn hms(t: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exercise the player decoder and GPU video shader, including a
+    /// backwards seek. Run alone with SENTRY_DIALOG_CLIPS and an isolated
+    /// settings folder. SENTRY_PULSE_TIMES selects three collection times
+    /// in seconds with front telemetry, e.g. "5,8.2,10.04".
+    #[test]
+    #[ignore]
+    fn pulse_player_play_and_seek() {
+        let dir = PathBuf::from(std::env::var_os("SENTRY_DIALOG_CLIPS").expect("set SENTRY_DIALOG_CLIPS"));
+        let collections = library::scan(&dir).unwrap();
+        let (mut app, _) = App::boot();
+        app.settings = settings::Settings { privacy_accepted: welcome::PRIVACY_VERSION, metric: true, map_enabled: false, ..Default::default() };
+        app.root = Some(dir);
+        app.panel_open = false;
+        app.settings.dock_playback_panels = false;
+        app.window_size = Some(Size::new(1440.0, 900.0));
+        app.grid_size = Some(Size::new(1430.0, 900.0 - CONTROLS_HEIGHT - 10.0));
+        app.focus = GRID.iter().position(|c| *c == Camera::Front);
+        app.days = library::days(&collections);
+        app.day = app.days.first().cloned();
+        app.items = library::load_day(&collections, &app.days[0]);
+        let _ = app.update(Message::SelectItem(0));
+        app.player.set_playing(false);
+        let menu = settings_view::Menu::DashboardStyle;
+        let choice = settings_view::choices(&app.settings, menu).0.iter().position(|s| s == "Pulse").unwrap();
+        app.choose(menu, choice);
+        assert_eq!(app.settings.dashboard_layout, DashboardLayout::Pulse);
+        assert_eq!(settings_view::choices(&app.settings, menu).1, Some(choice));
+        let mut painter = export::overlay::Painter::with_backend("wgpu").unwrap();
+        let capture = |painter: &mut export::overlay::Painter, app: &App, name: &str| {
+            let pic = painter.paint(app.view(), Size::new(1440, 900));
+            if let Some(out) = std::env::var_os("SENTRY_DUMP_PULSE") {
+                image::RgbaImage::from_raw(pic.width, pic.height, pic.rgba).unwrap().save(PathBuf::from(out).join(format!("{name}.png"))).unwrap();
+            }
+        };
+        let [a, b, c]: [f64; 3] = std::env::var("SENTRY_PULSE_TIMES").unwrap_or_else(|_| "5,8.2,10.04".into())
+            .split(',').map(|s| s.trim().parse().unwrap()).collect::<Vec<_>>().try_into().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !app.player.total_known() || app.player.wants_frames() {
+            app.player.tick();
+            assert!(std::time::Instant::now() < until, "loading clips timed out");
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        eprintln!("{} segments, opened at {:.2} s of {:.2} s", app.player.segments().len(), app.player.position(), app.player.total());
+        let mut first = None;
+        for (target, name) in [(a, "fixed"), (b, "floating"), (c, "docked"), (a, "seek")] {
+            app.player.seek(target);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                app.player.tick();
+                app.animate_dashboard();
+                if !app.player.wants_frames() && !app.pulse_trace(None).pending { break; }
+                assert!(std::time::Instant::now() < until, "seek to {target} timed out");
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            let frame = app.front_picture().unwrap();
+            let trace = app.pulse_trace(None).readings;
+            let m = frame.telemetry.as_ref().unwrap();
+            let position = app.player.position_at(frame.segment, frame.pts);
+            let g = pulse::current_g(&trace, m);
+            eprintln!("{name}: {position:.3} seconds, {:.1} km/h, {g:+.2} g, brake {}, {} points", m.vehicle_speed_mps * 3.6, m.brake_applied, trace.len());
+            assert!((position - target).abs() < 0.1 && !trace.is_empty() && g.is_finite());
+            if target == a {
+                assert_eq!(first.get_or_insert_with(|| trace.clone()), &trace);
+            }
+            if name == "fixed" {
+                // A drag starting on the graph must move Pulse across the
+                // camera grid without rearranging or focusing a camera.
+                let focus = app.focus.take();
+                let order = app.settings.camera_order;
+                let rect = app.floating_dash_rect().expect("Pulse should start movable with Compact pinned");
+                let start = iced::Point::new(rect.center_x(), rect.y + rect.height * 0.8);
+                let at = |x, y| iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: start + iced::Vector::new(x, y) });
+                let events = [
+                    at(0.0, 0.0),
+                    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                    at(50.0, 30.0),
+                    at(240.0, 160.0),
+                    at(420.0, 240.0),
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
+                ];
+                let size = app.window_size.unwrap();
+                painter.run(&mut app, App::view, |app, m| { let _ = app.update(m); }, size, &events);
+                let moved = app.floating_dash_rect().unwrap();
+                assert!((moved.x - rect.x - 420.0).abs() < 0.1 && (moved.y - rect.y - 240.0).abs() < 0.1);
+                assert_eq!(app.settings.camera_order, order);
+                assert!(app.camera_drag.is_none() && app.focus.is_none());
+                capture(&mut painter, &app, "dragged");
+                app.focus = focus;
+            }
+            app.settings.set_dashboard_fixed(name != "floating");
+            app.dash_offset = iced::Vector::ZERO;
+            app.settings.dock_playback_panels = name == "docked";
+            app.panel_open = app.settings.dock_playback_panels;
+            assert_eq!(app.floating_dash_rect().is_some(), name == "floating");
+            capture(&mut painter, &app, name);
+        }
+        let before = app.front_picture().unwrap().pts;
+        app.player.set_playing(true);
+        for _ in 0..20 {
+            app.player.tick();
+            app.animate_dashboard();
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        assert!(app.front_picture().unwrap().pts > before);
+        assert_ne!(app.pulse_trace(None).readings, first.unwrap());
+        capture(&mut painter, &app, "playing");
+        app.player.set_playing(false);
+        app.settings_ui.section = settings_view::Section::Playback;
+        app.settings_open = true;
+        let event = iced::Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()));
+        for msg in painter.interact(app.view(), app.window_size.unwrap(), &[event]) {
+            let _ = app.update(msg);
+        }
+        capture(&mut painter, &app, "settings");
+    }
 
     fn item(kind: Kind, dir: PathBuf) -> ClipItem {
         ClipItem {

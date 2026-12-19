@@ -159,7 +159,7 @@ pub fn layout(tiles: &[Tile], cell: (u32, u32), o: Overlays<'_>) -> Layout {
         place(ts.free, ts.corner.place(size.width, size.height, aw, ah), size.width, size.height)
     });
     let (dashboard, date_bar) = match o.dashboard {
-        Some(d) if d.style == DashStyle::Compact => {
+        Some(d) if d.style != DashStyle::TeslaMobile => {
             let size = d.size(grid.0);
             (Some(place(d.free, d.place(size.width, size.height, aw, ah), size.width, size.height)), None)
         }
@@ -274,6 +274,26 @@ mod tests {
         let d = dash(DashStyle::Compact);
         let l = layout(&tiles, CELL, Overlays { dashboard: Some(&d), ..Default::default() });
         assert_eq!((l.frame, l.dashboard), (Rect::new(0.0, 0.0, 3258.0, 1408.0), Some(Rect::new(1242.5, 1278.0, 773.0, 90.0))));
+    }
+
+    #[test]
+    fn pulse_is_a_resizable_overlay_without_extra_bars() {
+        let tiles = grid(&[Camera::Front]);
+        let mut d = dash(DashStyle::Pulse);
+        d.glass = 13.0;
+        let place = |d: &Dashboard| layout(&tiles, (1280, 720), Overlays { dashboard: Some(d), ..Default::default() });
+        let l = place(&d);
+        assert_eq!(l.size(), (1280, 720));
+        assert_eq!(l.date_bar, None);
+        let r = l.dashboard.unwrap();
+        assert!((r.w / 1280.0 - 0.40).abs() < 0.01);
+        assert!((r.h - r.w * 188.0 / 510.0).abs() <= 0.5);
+        assert!(d.frost([r.x, r.y, r.w, r.h]).is_some());
+        d.free = Some((0.1, 0.2));
+        d.share = 0.25;
+        let moved = place(&d).dashboard.unwrap();
+        assert_eq!((moved.x, moved.y), (128.0, 144.0));
+        assert!(moved.w < r.w && moved.h < r.h);
     }
 
     /// Tesla Mobile untouched: the date bar on top and the data bar under

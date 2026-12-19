@@ -85,6 +85,8 @@ enum Cmd {
 pub struct Shown {
     /// Changes whenever a different picture is shown.
     pub id: u64,
+    /// The picture may still be from the previous clip during a seek.
+    pub segment: usize,
     pub frame: Arc<Frame>,
     pub pts: f64,
     /// That frame's telemetry, if the clip carries any there.
@@ -989,7 +991,7 @@ impl Player {
             if let Some((pts, frame, telemetry)) = st.frames.front().filter(|f| f.0 <= t_show + 1e-4 || tile.shown.is_none()) {
                 let new_pic = tile.shown.as_ref().is_none_or(|s| !Arc::ptr_eq(&s.frame, frame));
                 if new_pic {
-                    tile.shown = Some(Shown { id: self.next_id, frame: frame.clone(), pts: *pts, telemetry: telemetry.clone() });
+                    tile.shown = Some(Shown { id: self.next_id, segment: self.segment, frame: frame.clone(), pts: *pts, telemetry: telemetry.clone() });
                     self.next_id += 1;
                 }
                 // The queue only ever holds frames for the latest seek.

@@ -243,10 +243,18 @@ impl Telemetry {
         Telemetry { segment: None, clip: None, last: None, buf: Vec::new() }
     }
 
-    /// `segment_start`: the minute's start (seconds), so the hold carries
-    /// across minutes.
+    /// The usual short hold across missing samples, including minute boundaries.
     pub fn at(&mut self, segments: &[Segment], segment: usize, t: f64) -> Option<crate::sei::SeiMetadata> {
         let now = segments.get(segment).map(|s| s.start as f64).unwrap_or(0.0) + t;
+        if let Some((_, m)) = self.frame(segments, segment, t) {
+            self.last = Some((now, m));
+        }
+        self.last.as_ref().filter(|(at, _)| (now - at).abs() <= Self::HOLD).map(|(_, m)| m.clone())
+    }
+
+    /// Pulse needs the picture's timestamp and its own reading. Holding a
+    /// previous value would continue showing an old braking event in a gap.
+    pub fn frame(&mut self, segments: &[Segment], segment: usize, t: f64) -> Option<(f64, crate::sei::SeiMetadata)> {
         if self.segment != Some(segment) {
             self.segment = Some(segment);
             let path = segments.get(segment).and_then(|s| s.files.get(&Camera::Front).or_else(|| s.files.values().next()));
@@ -256,19 +264,13 @@ impl Telemetry {
                 Some((f, track))
             });
         }
-        if let Some((file, track)) = &self.clip {
-            if !track.samples.is_empty() {
-                let s = track.samples[track.sample_at(t)];
-                let n = (s.size as usize).min(Self::READ);
-                self.buf.resize(n, 0);
-                if crate::mp4::read_at(file, &mut self.buf, s.offset).is_ok() {
-                    if let Some(m) = crate::telemetry::sample_telemetry(&self.buf, track.nal_length_size as usize, track.codec) {
-                        self.last = Some((now, m));
-                    }
-                }
-            }
-        }
-        self.last.as_ref().filter(|(at, _)| (now - at).abs() <= Self::HOLD).map(|(_, m)| m.clone())
+        let (file, track) = self.clip.as_ref()?;
+        let index = track.sample_at(t);
+        let s = track.samples.get(index)?;
+        self.buf.resize((s.size as usize).min(Self::READ), 0);
+        crate::mp4::read_at(file, &mut self.buf, s.offset).ok()?;
+        let m = crate::telemetry::sample_telemetry(&self.buf, track.nal_length_size as usize, track.codec)?;
+        Some((track.pts_secs(index), m))
     }
 }
 

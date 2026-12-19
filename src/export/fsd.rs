@@ -13,13 +13,22 @@
 //! turned before the car did; all of it from the wheel, it showed nothing
 //! of the road ahead.) The path is blue while Self-Driving or Autosteer
 //! steers and grey while the driver does, and chevrons run down it towards
-//! the car while it slows.
+//! the car while it slows. It shows only while the car moves: it fades out
+//! once the car has stopped and back in as it moves off (see `STILL_FADE`).
 //!
 //! The road is taken to be flat, and the camera to look straight ahead from
 //! `CAMERA_HEIGHT` up: on a crest or in a dip the path floats or sinks a
 //! little.
+//!
+//! In Reverse the path is drawn the same way on the rear camera, from the
+//! bumper back along where the car is reversing. The rear camera is a
+//! fisheye looking down at the road behind (see `Lens::project`), its
+//! usual values measured from a Model 3's footage (HW3): the lines of a
+//! parking space it backed into came out straight and parallel on the road.
 
+use super::job::Position;
 use super::overlay::{Painter, Picture};
+use crate::dashboard::pulse;
 use crate::library::{Camera, Segment};
 use crate::sei::SeiMetadata;
 use iced::widget::canvas::{self, Frame, Path, Text};
@@ -33,6 +42,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub struct SelfDriving {
     /// The speed, gear and Autopilot state in the camera's top left corner.
     pub hud: bool,
+    /// Their size: 1 the usual, one of the dashboard's sizes (DashSizes::STEPS).
+    pub hud_scale: f32,
     pub metric: bool,
     /// Where the road meets the sky in the front camera, as a share of its
     /// height from the top; None: the usual place for the footage.
@@ -43,6 +54,12 @@ pub struct SelfDriving {
     pub center: Option<f32>,
     /// How wide the front camera sees, in degrees; None: the footage's usual.
     pub fov: Option<f32>,
+    /// The rear camera's horizon (a share of its height from the top, at
+    /// its middle), centre (a share of its width) and angle (degrees across
+    /// its width), as the front camera's; None: the usual.
+    pub rear_horizon: Option<f32>,
+    pub rear_center: Option<f32>,
+    pub rear_fov: Option<f32>,
 }
 
 /// The front camera, as the path is laid on the road through it.
@@ -54,6 +71,12 @@ pub struct Lens {
     pub center: f32,
     /// The focal length, as a share of the picture's width.
     pub focal: f32,
+    /// A fisheye looking back and down (the rear camera), not a lens
+    /// looking straight ahead (the front camera).
+    pub fisheye: bool,
+    /// The picture is shown mirrored (the rear camera, as the car's
+    /// mirrors show it).
+    pub mirror: bool,
 }
 
 impl SelfDriving {
@@ -84,7 +107,35 @@ impl SelfDriving {
         let horizon = self.horizon.unwrap_or_else(|| Self::usual_horizon(front)).clamp(Self::HORIZONS.0, Self::HORIZONS.1);
         let fov = self.fov.unwrap_or_else(|| Self::usual_fov(front)).clamp(Self::FOVS.0, Self::FOVS.1);
         let center = self.center.unwrap_or(0.5).clamp(Self::CENTERS.0, Self::CENTERS.1);
-        Lens { horizon, center, focal: 0.5 / (fov.to_radians() / 2.0).tan() }
+        Lens { horizon, center, focal: 0.5 / (fov.to_radians() / 2.0).tan(), fisheye: false, mirror: false }
+    }
+
+    /// How far the rear camera's horizon, centre and angle can be set.
+    pub const REAR_HORIZONS: (f32, f32) = (0.05, 0.45);
+    pub const REAR_CENTERS: (f32, f32) = (0.40, 0.60);
+    pub const REAR_FOVS: (f32, f32) = (110.0, 200.0);
+
+    /// The rear camera's horizon: measured in the 1280 x 960 (HW3)
+    /// footage, and taken to be the same in HW4's (not measured).
+    pub fn usual_rear_horizon(_back: (u32, u32)) -> f32 {
+        0.22
+    }
+
+    /// The rear camera's angle across its picture's width, as measured in
+    /// HW3's footage (and taken to be the same in HW4's).
+    pub fn usual_rear_fov(_back: (u32, u32)) -> f32 {
+        161.0
+    }
+
+    /// The rear camera as set up, for footage `back` big, shown mirrored
+    /// or not.
+    pub fn rear_lens(&self, back: (u32, u32), mirror: bool) -> Lens {
+        let horizon = self.rear_horizon.unwrap_or_else(|| Self::usual_rear_horizon(back)).clamp(Self::REAR_HORIZONS.0, Self::REAR_HORIZONS.1);
+        let fov = self.rear_fov.unwrap_or_else(|| Self::usual_rear_fov(back)).clamp(Self::REAR_FOVS.0, Self::REAR_FOVS.1);
+        let center = self.rear_center.unwrap_or(0.5).clamp(Self::REAR_CENTERS.0, Self::REAR_CENTERS.1);
+        // Equidistant: the angle from straight back is the distance from
+        // the picture's middle, `focal` of its width a radian.
+        Lens { horizon, center, focal: 1.0 / fov.to_radians(), fisheye: true, mirror }
     }
 }
 
@@ -92,13 +143,51 @@ impl Lens {
     /// How far ahead (metres) the road is at the bottom edge of the
     /// camera's picture, `camera` big: nothing nearer is in it.
     pub fn nearest(&self, camera: (f32, f32)) -> f32 {
+        if self.fisheye {
+            // The bumper hides the road nearer than that.
+            return BUMPER;
+        }
         self.focal * camera.0 * CAMERA_HEIGHT / (camera.1 * (1.0 - self.horizon)).max(1.0)
+    }
+
+    /// A point on the road, `x` metres to the right of the camera as it
+    /// sees it and `z` metres out from it, in a picture `camera` big (shown
+    /// mirrored or not); None when it is too near to be in the picture.
+    pub fn project(&self, (x, z): (f32, f32), (w, h): (f32, f32)) -> Option<(f32, f32)> {
+        let f = self.focal * w;
+        let (u, v) = if !self.fisheye {
+            if z <= 0.8 {
+                return None;
+            }
+            (self.center * w + f * x / z, self.horizon * h + f * CAMERA_HEIGHT / z)
+        } else {
+            // Looking down by as much as the horizon is above the
+            // picture's middle; the point's angle from where it looks is
+            // its distance from the middle.
+            let (down_s, down_c) = ((0.5 - self.horizon) * h / f).sin_cos();
+            let up = z * down_s - REAR_HEIGHT * down_c;
+            let out = z * down_c + REAR_HEIGHT * down_s;
+            let off = (x * x + up * up).sqrt();
+            let angle = off.atan2(out);
+            if z < 0.05 || angle > 1.65 {
+                return None;
+            }
+            let r = f * angle / off.max(1e-6);
+            (self.center * w + r * x, 0.5 * h - r * up)
+        };
+        Some((if self.mirror { w - u } else { u }, v))
     }
 }
 
 /// The front camera's height over the road in metres (a Model 3's; the
 /// taller cars' are within a few tenths).
 const CAMERA_HEIGHT: f32 = 1.25;
+/// The rear camera's: a parking space's lines in a Model 3's footage were
+/// 3.6 times as far apart as it is high, and the space is about 2.75 m wide.
+const REAR_HEIGHT: f32 = 0.78;
+/// How far back from the rear camera the road shows past the bumper, in
+/// metres: the path starts there.
+const BUMPER: f32 = 0.3;
 /// The path's width in metres: about the car's.
 const WIDTH: f32 = 1.8;
 /// The path's length, in seconds of driving at the car's speed: how far
@@ -114,6 +203,15 @@ const HANDOVER: (f64, f64) = (0.35, 0.65);
 /// The path's shortest and longest, in metres (longer, it would mostly lie
 /// over the car in front).
 const REACH: (f64, f64) = (7.0, 32.0);
+/// In Reverse: the car crawls, and the rear camera sees only a few metres.
+const REACH_BACK: (f64, f64) = (5.0, 10.0);
+/// The path shows only while the car moves: once it has stopped the path
+/// fades out over this long, in seconds, and before it moves off fades
+/// back in over as long.
+const STILL_FADE: f64 = 0.5;
+/// Slower than this, in m/s, the car is still (stopped, it says exactly 0;
+/// the slowest it says moving, in steps of 0.022).
+const STILL: f64 = 0.01;
 /// Every other frame's telemetry is read (18 a second; the heading changes
 /// 10 times a second).
 const STRIDE: usize = 2;
@@ -128,8 +226,14 @@ struct Sample {
     t: f64,
     /// Metres a second.
     speed: f64,
-    /// How sharply the car turns (1/m, right positive).
+    /// How sharply the car turns (1/m, right positive, the wheel turned
+    /// right: in Reverse the back of the car swings that way).
     curve: f64,
+    /// In Reverse.
+    back: bool,
+    /// Pulse uses the same per-clip SEI pass as the path.
+    g: f32,
+    fsd: bool,
 }
 
 /// A clip's telemetry along it, as the path needs it.
@@ -208,6 +312,10 @@ impl Series {
         let Some(first) = raw.first() else { return Series::default() };
         let n = raw.len();
         let speed = |i: usize| raw[i].1.vehicle_speed_mps.abs();
+        let back = |i: usize| raw[i].1.gear_state == 2;
+        // Along the way it faces: in Reverse the heading turns the other
+        // way for the same turn of the wheel.
+        let forward = |i: usize| if back(i) { -speed(i) } else { speed(i) };
         // What the steering wheel is turned to: it says when the car turns
         // and which way, at once and smoothly.
         let by_wheel: Vec<f64> = (0..n).map(|i| curvature(raw[i].1.steering_wheel_angle, speed(i))).collect();
@@ -254,14 +362,15 @@ impl Series {
             // The heading runs late (see `lateness`): each frame's is the
             // one that many frames on. Per metre covered; at a crawl that
             // says nothing, and is left out.
-            let wheel_turning: Vec<f64> = (0..n).map(|i| speed(i) * by_wheel[i]).collect();
+            let wheel_turning: Vec<f64> = (0..n).map(|i| forward(i) * by_wheel[i]).collect();
             let late = lateness(&wheel_turning, &turning, (raw[n - 1].0 - first.0) / (n - 1).max(1) as f64);
             for (i, turn) in by_heading.iter_mut().enumerate() {
                 if let Some(rate) = turning.get(i + late).copied().flatten().filter(|_| speed(i) >= 1.0) {
-                    *turn = Some(rate / speed(i));
+                    *turn = Some(rate / forward(i));
                 }
             }
         }
+        let g = pulse::smooth_g(raw);
         let samples = (0..n)
             .map(|i| {
                 // The wheel's curve times how the heading's has compared
@@ -286,7 +395,11 @@ impl Series {
                 let word = 2.0 * all / frames + 1e-12;
                 let geared = ((both + word) / (wheel + word)).clamp(0.4, 2.5);
                 // No sharper than a car can turn.
-                Sample { t: raw[i].0, speed: speed(i), curve: (by_wheel[i] * geared).clamp(-0.25, 0.25) }
+                Sample {
+                    t: raw[i].0, speed: speed(i), curve: (by_wheel[i] * geared).clamp(-0.25, 0.25), back: back(i),
+                    g: g[i],
+                    fsd: raw[i].1.autopilot_state == 1,
+                }
             })
             .collect();
         Series { samples }
@@ -307,7 +420,7 @@ impl Series {
         let a = self.samples[i - 1];
         let x = if b.t > a.t { (t - a.t) / (b.t - a.t) } else { 0.0 };
         let mix = |p: f64, q: f64| p + (q - p) * x;
-        Some(Sample { t, speed: mix(a.speed, b.speed), curve: mix(a.curve, b.curve) })
+        Some(Sample { t, speed: mix(a.speed, b.speed), curve: mix(a.curve, b.curve), ..if x < 0.5 { a } else { *b } })
     }
 }
 
@@ -362,13 +475,19 @@ fn series_soon(path: &std::path::Path) -> Option<Arc<Series>> {
 // The path ahead
 // ---------------------------------------------------------------------------
 
-/// The road ahead of the car at one moment.
+/// The road ahead of the car at one moment (behind it in Reverse).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ahead {
-    /// The path from the car, along it: metres to the right and ahead.
+    /// The path from the car, along it: metres to the right and out from
+    /// the camera that sees it (the rear camera in Reverse).
     pub points: Vec<(f32, f32)>,
     /// How the speed is changing, in m/s² (slowing is negative).
     pub accel: f32,
+    /// In Reverse.
+    pub back: bool,
+    /// How much of the path shows, 0 to 1: none once the car has been
+    /// still a moment (see `STILL_FADE`).
+    pub shown: f32,
 }
 
 /// The path from the car `t` seconds into `clip`, as far as it drives in
@@ -376,11 +495,15 @@ pub struct Ahead {
 /// car), and how its speed is changing. Near the car it curves as the car
 /// is turning just then; further off, as the car turns by the time it is
 /// there (on into `next`, the clip after); see `HANDOVER`. `near`: how far
-/// ahead the road is at the bottom of the camera's picture
-/// (`Lens::nearest`). None without telemetry there.
+/// ahead the road is at the bottom of the front camera's picture
+/// (`Lens::nearest`). In Reverse, the same back from the bumper as the
+/// rear camera sees it, as far as the car reverses before it stops to go
+/// forward. Shown while the car moves, fading out once it stops (see
+/// `Ahead::shown`). None without telemetry there.
 fn ahead(clip: &Series, next: Option<&Series>, t: f64, near: f64) -> Option<Ahead> {
     let now = clip.at(t)?;
-    let reach = (now.speed * LOOK_SECS).clamp(REACH.0, REACH.1);
+    let (near, (shortest, longest)) = if now.back { (BUMPER as f64, REACH_BACK) } else { (near, REACH) };
+    let reach = (now.speed * LOOK_SECS).clamp(shortest, longest);
     // The frames that follow, the next clip's taken to come straight after
     // this one's last.
     let end = clip.samples.last()?.t;
@@ -401,6 +524,10 @@ fn ahead(clip: &Series, next: Option<&Series>, t: f64, near: f64) -> Option<Ahea
             break;
         }
         let Some(s) = later(t + (step as f64 + 0.5) * STEP) else { break };
+        // Not on past where it changes direction.
+        if s.back != now.back {
+            break;
+        }
         let d = s.speed * STEP;
         if d > 0.0 {
             drive.push((length + d / 2.0, s.curve));
@@ -419,18 +546,23 @@ fn ahead(clip: &Series, next: Option<&Series>, t: f64, near: f64) -> Option<Ahea
     };
     // How much of that, against its curve now, `s` metres along: by how
     // far up the path's picture that is (the road `s` ahead is 1 / s below
-    // the horizon), eased from one to the other.
+    // the front camera's horizon, and at an angle of atan(height / s)
+    // below the rear camera's), eased from one to the other.
+    let below = |s: f64| if now.back { (REAR_HEIGHT as f64 / s).atan() } else { 1.0 / s };
     let share = |s: f64| -> f64 {
         if s <= near || reach <= near {
             return 0.0;
         }
-        let up = (1.0 / near - 1.0 / s) / (1.0 / near - 1.0 / reach);
+        let up = (below(near) - below(s)) / (below(near) - below(reach));
         let k = ((up - HANDOVER.0) / (HANDOVER.1 - HANDOVER.0)).clamp(0.0, 1.0);
         k * k * (3.0 - 2.0 * k)
     };
     // One line, curving more or less as it goes: the two can't come apart
     // (going over from one line to another instead, it stepped sideways
     // wherever they were apart, on the way into every tight turn).
+    // As the rear camera sees it, a turn the car makes reversing is the
+    // other way round.
+    let facing = if now.back { -1.0 } else { 1.0 };
     let (mut x, mut z, mut turned) = (0.0f64, 0.0f64, 0.0f64);
     let mut points = vec![(0.0f32, 0.0f32)];
     let steps = (reach / 0.25).ceil().max(1.0) as usize;
@@ -449,7 +581,7 @@ fn ahead(clip: &Series, next: Option<&Series>, t: f64, near: f64) -> Option<Ahea
         } else {
             now.curve
         };
-        let curve = by_the_car + (later - by_the_car) * share(s);
+        let curve = facing * (by_the_car + (later - by_the_car) * share(s));
         // Along each step's middle.
         turned += curve * d / 2.0;
         x += d * turned.sin();
@@ -460,12 +592,71 @@ fn ahead(clip: &Series, next: Option<&Series>, t: f64, near: f64) -> Option<Ahea
     // The speed's change over the 0.7 s around now (or what there is of it).
     let (before, after) = (clip.at(t - 0.35).unwrap_or(now), clip.at(t + 0.35).unwrap_or(now));
     let accel = if after.t > before.t + 0.05 { (after.speed - before.speed) / (after.t - before.t) } else { 0.0 };
-    Some(Ahead { points, accel: accel as f32 })
+    // Faded by how long the car has been still, or will be until it moves
+    // off: the nearest moment it moves, before or after. A car going
+    // straight from Reverse into Drive is moving either side of the moment
+    // it says 0, so the path stays.
+    let moving = |s: Option<Sample>| s.is_some_and(|s| s.speed > STILL);
+    let still = (0..=(STILL_FADE / STEP).round() as usize).map(|k| k as f64 * STEP).find(|d| moving(later(t + d)) || moving(clip.at(t - d)));
+    let shown = still.map_or(0.0, |d| {
+        let x = (1.0 - d / STILL_FADE).clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    });
+    Some(Ahead { points, accel: accel as f32, back: now.back, shown: shown as f32 })
 }
 
 /// Minute `segment`'s front clip.
 fn front(segments: &[Segment], segment: usize) -> Option<&std::path::Path> {
     segments.get(segment).and_then(|s| s.files.get(&Camera::Front)).map(PathBuf::as_path)
+}
+
+/// The graph around the shown frame. Use the recording timestamps so a
+/// seek or a change of speed needs no playback history. The player only
+/// schedules reads, keeping already loaded parts of the graph visible.
+/// The export telemetry thread waits and respects the selected range.
+pub fn pulse_trace(segments: &[Segment], at: Position, range: Option<(Position, Position)>, wait: bool) -> pulse::Trace {
+    let Position { segment, secs: t } = at;
+    let Some(current) = segments.get(segment) else { return pulse::Trace::default() };
+    let mut trace = pulse::Trace { readings: Vec::with_capacity(192), pending: false };
+    // The previous clip can only contribute at the very start of this one.
+    let first = if t < pulse::HISTORY { segment.saturating_sub(1) } else { segment };
+    for (i, clip) in segments.iter().enumerate().skip(first).take(segment + 2 - first) {
+        let offset = (clip.start - current.start) as f64 - t;
+        if offset > pulse::FUTURE || (i < segment && offset < -65.0) {
+            continue;
+        }
+        if range.is_some_and(|(a, b)| i < a.segment || i > b.segment) {
+            continue;
+        }
+        let Some(path) = clip.files.get(&Camera::Front).or_else(|| clip.files.values().next()) else { continue };
+        let data = if wait {
+            series(path)
+        } else if let Some(data) = series_soon(path) {
+            data
+        } else {
+            trace.pending = true;
+            continue;
+        };
+        // Filenames have whole-second precision. Stop at the next clip's
+        // start if the end of this one overlaps it.
+        let mut until = segments.get(i + 1).map_or(f64::INFINITY, |next| (next.start - clip.start) as f64);
+        let mut from = -pulse::HISTORY - offset;
+        if let Some((a, b)) = range {
+            if i == a.segment { from = from.max(a.secs); }
+            if i == b.segment { until = until.min(b.secs); }
+        }
+        let start = data.samples.partition_point(|s| s.t < from);
+        for sample in &data.samples[start..] {
+            let dt = sample.t + offset;
+            if dt > pulse::FUTURE || sample.t >= until {
+                break;
+            }
+            if sample.g.is_finite() {
+                trace.readings.push(pulse::Reading { t: dt as f32, g: sample.g, fsd: sample.fsd });
+            }
+        }
+    }
+    trace
 }
 
 /// The path ahead `t` seconds into minute `segment` (see `ahead`), reading
@@ -504,20 +695,32 @@ pub struct Ribbon {
     /// How far the chevrons have run towards the car, 0 to 1 of the way to
     /// the next one's place.
     pub phase: f32,
+    /// In Reverse: on the rear camera.
+    pub back: bool,
+    /// How much of it shows, 0 to 1 (see `Ahead::shown`).
+    pub shown: f32,
 }
 
 impl Ribbon {
-    /// The path for a frame with telemetry `m`: only in Drive. `phase`:
-    /// see `Ribbon::phase`.
+    /// The path for a frame with telemetry `m`: in Drive on the front
+    /// camera, in Reverse on the rear, while the car moves. `phase`: see
+    /// `Ribbon::phase`.
     pub fn new(m: &SeiMetadata, ahead: Ahead, phase: f32) -> Option<Ribbon> {
-        if m.gear_state != 1 || ahead.points.len() < 2 {
+        let back = match m.gear_state {
+            1 => false,
+            2 => true,
+            _ => return None,
+        };
+        // In sixteenths, so a still car's frames are drawn once.
+        let shown = (ahead.shown.clamp(0.0, 1.0) * 16.0).round() / 16.0;
+        if back != ahead.back || ahead.points.len() < 2 || shown <= 0.0 {
             return None;
         }
         // Chevrons from 0.4 m/s² of slowing, full by 1.1 (in sixteenths, so
         // a steady frame is drawn once).
         let x = ((-ahead.accel - 0.4) / 0.7).clamp(0.0, 1.0);
         let slowing = ((x * x * (3.0 - 2.0 * x)) * 16.0).round() / 16.0;
-        Some(Ribbon { points: ahead.points, engaged: matches!(m.autopilot_state, 1 | 2), slowing, phase: if slowing > 0.0 { (phase.rem_euclid(1.0) * 64.0).round() / 64.0 } else { 0.0 } })
+        Some(Ribbon { points: ahead.points, engaged: matches!(m.autopilot_state, 1 | 2), slowing, phase: if slowing > 0.0 { (phase.rem_euclid(1.0) * 64.0).round() / 64.0 } else { 0.0 }, back, shown })
     }
 }
 
@@ -573,12 +776,10 @@ impl Line {
 }
 
 impl RibbonView {
-    /// A point on the road (metres right and ahead of the camera) in the
-    /// canvas; None when it is too near to be in the picture.
-    fn project(&self, (x, z): (f32, f32)) -> Option<Point> {
-        let (w, h) = self.camera;
-        let f = self.lens.focal * w;
-        (z > 0.8).then(|| Point::new(self.lens.center * w + f * x / z, self.lens.horizon * h + f * CAMERA_HEIGHT / z - self.top))
+    /// A point on the road (metres right of the camera and out from it)
+    /// in the canvas; None when it is too near to be in the picture.
+    fn project(&self, at: (f32, f32)) -> Option<Point> {
+        self.lens.project(at, self.camera).map(|(u, v)| Point::new(u, v - self.top))
     }
 }
 
@@ -590,8 +791,9 @@ impl<M> canvas::Program<M> for RibbonView {
         let line = Line::new(&self.ribbon.points);
         let length = line.length();
         let (w, h) = self.camera;
-        // From just under the picture's bottom edge.
-        let from = (self.lens.nearest((w, h)) * 0.8).max(1.0);
+        // From just under the picture's bottom edge (the rear camera's:
+        // from the bumper).
+        let from = if self.lens.fisheye { self.lens.nearest((w, h)) } else { (self.lens.nearest((w, h)) * 0.8).max(1.0) };
         if length <= from + 0.5 {
             return vec![f.into_geometry()];
         }
@@ -600,7 +802,10 @@ impl<M> canvas::Program<M> for RibbonView {
         // where it turns back or runs off to the side of it).
         let (mut left, mut right) = (Vec::new(), Vec::new());
         let mut reached = from;
-        let steps = ((length - from) / 0.5).ceil().max(1.0) as usize;
+        // Every half metre; through the fisheye, whose lines bend most near
+        // the car, every 10 cm.
+        let step = if self.lens.fisheye { 0.1 } else { 0.5 };
+        let steps = ((length - from) / step).ceil().max(1.0) as usize;
         for k in 0..=steps {
             let s = (from + (length - from) * k as f32 / steps as f32).min(length);
             let (Some(l), Some(r)) = (self.project(line.at(s, -half)), self.project(line.at(s, half))) else { break };
@@ -611,12 +816,22 @@ impl<M> canvas::Program<M> for RibbonView {
         if left.len() < 2 {
             return vec![f.into_geometry()];
         }
+        // Its ends, across: straight lines in the front camera, but bowed
+        // through the fisheye (straight, the near end cut the corner and
+        // stopped short of the bumper in the middle).
+        let across = |s: f32, from_side: f32| -> Vec<Point> {
+            if !self.lens.fisheye {
+                return Vec::new();
+            }
+            (1..12).filter_map(|i| self.project(line.at(s, from_side * (1.0 - 2.0 * i as f32 / 12.0)))).collect()
+        };
+        let (far_end, near_end) = (across(reached, -half), across(from, half));
         let shape = Path::new(|p| {
             p.move_to(left[0]);
-            for q in &left[1..] {
+            for q in left[1..].iter().chain(&far_end) {
                 p.line_to(*q);
             }
-            for q in right.iter().rev() {
+            for q in right.iter().rev().chain(&near_end) {
                 p.line_to(*q);
             }
             p.close();
@@ -627,6 +842,9 @@ impl<M> canvas::Program<M> for RibbonView {
         // at once and the path seems to stop dead.
         const FADE: f32 = 0.45;
         let color = if self.ribbon.engaged { PATH_BLUE } else { PATH_GREY };
+        // All of it fainter as the car stops or moves off.
+        let shown = self.ribbon.shown;
+        let color = Color { a: color.a * shown, ..color };
         let middle: Vec<Point> = left.iter().zip(&right).map(|(l, r)| Point::new((l.x + r.x) / 2.0, (l.y + r.y) / 2.0)).collect();
         let last = middle.len() - 1;
         // Its length in the picture: from the far end back to the bottom edge.
@@ -716,7 +934,7 @@ impl<M> canvas::Program<M> for RibbonView {
                             p.close();
                         });
                         // Fading out with the path.
-                        f.fill(&band, fading(Color { a: 0.55 * self.ribbon.slowing, ..dark }));
+                        f.fill(&band, fading(Color { a: 0.55 * self.ribbon.slowing * shown, ..dark }));
                     }
                 }
                 s *= RATIO;
@@ -789,18 +1007,19 @@ impl Hud {
 const HUD_BLUE: Color = Color { r: 0x5c as f32 / 255.0, g: 0xb0 as f32 / 255.0, b: 1.0, a: 1.0 };
 const HUD_GREEN: Color = Color { r: 0x2f as f32 / 255.0, g: 0xe0 as f32 / 255.0, b: 0x62 as f32 / 255.0, a: 1.0 };
 
-/// The readout's height in a camera `height` high.
-pub fn hud_height(height: f32) -> f32 {
-    (height * 150.0 / 720.0).ceil().clamp(1.0, height.max(1.0))
+/// The readout's height in a camera `height` high, at `scale` (1 the usual).
+pub fn hud_height(height: f32, scale: f32) -> f32 {
+    (height * scale * 150.0 / 720.0).ceil().clamp(1.0, height.max(1.0))
 }
 
 /// The readout's drawing: in the camera's top left corner, on a little
 /// shade across its top. Everything is sized from the camera's height, as
-/// on a 720 px high picture.
+/// on a 720 px high picture, times `scale`.
 struct HudView {
     hud: Hud,
     /// The camera's height in the canvas's pixels.
     height: f32,
+    scale: f32,
 }
 
 impl<M> canvas::Program<M> for HudView {
@@ -810,7 +1029,7 @@ impl<M> canvas::Program<M> for HudView {
         use iced::widget::text::Alignment::Left;
         let mut f = Frame::new(renderer, b.size());
         let Some((gear, speed, autopilot)) = self.hud.driving else { return vec![f.into_geometry()] };
-        let u = self.height / 720.0;
+        let u = self.height * self.scale / 720.0;
         let white = |a: f32| Color { a, ..Color::WHITE };
         // A little shade along the top, for white type on a bright sky.
         let shade = canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, 70.0 * u)).add_stop(0.0, Color { a: 0.42, ..Color::BLACK }).add_stop(0.35, Color { a: 0.2, ..Color::BLACK }).add_stop(1.0, Color::TRANSPARENT);
@@ -865,15 +1084,15 @@ impl<M> canvas::Program<M> for HudView {
 
 /// The readout, filling what it's given: the camera's width, `hud_height`
 /// high, for a camera `height` high (the editor while it plays).
-pub fn hud_view<'a, M: 'a>(hud: Hud, height: f32) -> iced::Element<'a, M> {
-    iced::widget::canvas(HudView { hud, height }).width(iced::Length::Fill).height(iced::Length::Fill).into()
+pub fn hud_view<'a, M: 'a>(hud: Hud, height: f32, scale: f32) -> iced::Element<'a, M> {
+    iced::widget::canvas(HudView { hud, height, scale }).width(iced::Length::Fill).height(iced::Length::Fill).into()
 }
 
 /// The readout's picture for a camera `camera` big in the export: across
 /// its top, `hud_height` high.
-pub fn paint_hud(painter: &mut Painter, hud: &Hud, camera: (u32, u32)) -> Picture {
-    let size = Size::new(camera.0.max(1), hud_height(camera.1 as f32) as u32);
-    let c = iced::widget::canvas(HudView { hud: hud.clone(), height: camera.1 as f32 }).width(size.width as f32).height(size.height as f32);
+pub fn paint_hud(painter: &mut Painter, hud: &Hud, camera: (u32, u32), scale: f32) -> Picture {
+    let size = Size::new(camera.0.max(1), hud_height(camera.1 as f32, scale) as u32);
+    let c = iced::widget::canvas(HudView { hud: hud.clone(), height: camera.1 as f32, scale }).width(size.width as f32).height(size.height as f32);
     painter.paint::<()>(c.into(), size)
 }
 
@@ -885,16 +1104,76 @@ mod tests {
     /// heading (degrees) and steering (degrees). The heading is held for
     /// 0.1 s at a time, as the car reports it.
     fn series(secs: f64, gps: bool, frame: impl Fn(f64) -> (f64, f64, f64)) -> Series {
+        series_in(|_| 1, secs, gps, frame)
+    }
+
+    /// As `series`, in the gear `gear(t)` (1 Drive, 2 Reverse; the speed
+    /// is negative in Reverse, as the car reports it).
+    fn series_in(gear: impl Fn(f64) -> i32, secs: f64, gps: bool, frame: impl Fn(f64) -> (f64, f64, f64)) -> Series {
         let raw: Vec<(f64, SeiMetadata)> = (0..=(secs * 18.0) as usize)
             .map(|k| {
                 let t = k as f64 / 18.0;
                 let (speed, _, steering) = frame(t);
                 let heading = frame((t * 10.0).floor() / 10.0).1.rem_euclid(360.0);
                 let (lat, lon) = if gps { (38.5, -121.5) } else { (0.0, 0.0) };
-                (t, SeiMetadata { gear_state: 1, frame_seq_no: (k * 2) as f64, vehicle_speed_mps: speed, heading_deg: heading, steering_wheel_angle: steering, latitude_deg: lat, longitude_deg: lon, ..Default::default() })
+                (t, SeiMetadata { gear_state: gear(t), frame_seq_no: (k * 2) as f64, vehicle_speed_mps: speed, heading_deg: heading, steering_wheel_angle: steering, latitude_deg: lat, longitude_deg: lon, ..Default::default() })
             })
             .collect();
         Series::from_telemetry(&raw)
+    }
+
+    #[test]
+    fn pulse_steady_readout_rejects_a_bump_but_tracks_braking_and_release() {
+        let raw: Vec<_> = (0..90).map(|i| {
+            let g = match i {
+                20 => -0.38, // one bad reading while gently accelerating
+                0..40 if i % 2 == 0 => 0.023,
+                0..40 => 0.027,
+                40..60 => -0.21,
+                60..75 => 0.09,
+                _ if i % 2 == 0 => -0.006,
+                _ => 0.008,
+            };
+            (i as f64 / 18.0, SeiMetadata {
+                linear_acceleration_mps2_y: -g * 9.81,
+                brake_applied: (40..55).contains(&i),
+                ..Default::default()
+            })
+        }).collect();
+        let s = Series::from_telemetry(&raw).samples;
+        let gentle = s[5].g;
+        assert!((0.02..=0.03).contains(&gentle));
+        assert!(s[5..36].iter().all(|p| p.g == gentle));
+        assert!(s[42..58].iter().all(|p| (p.g + 0.21).abs() < 0.01));
+        assert!(s[62..73].iter().all(|p| (p.g - 0.09).abs() < 0.01));
+        assert!(s[79..].iter().all(|p| p.g == 0.0));
+    }
+
+    #[test]
+    fn pulse_follows_recording_time_across_clips_and_seeks() {
+        let segments: Vec<Segment> = [0, 60, 900].into_iter().map(|start| {
+            let path = PathBuf::from(format!("pulse-test-{start}"));
+            let raw: Vec<_> = (0..600).map(|i| (i as f64 / 10.0, SeiMetadata {
+                linear_acceleration_mps2_y: if start == 0 { 4.905 } else { -2.4525 },
+                autopilot_state: if start == 0 { 1 } else { 2 },
+                ..Default::default()
+            })).collect();
+            keep(&path, Arc::new(Series::from_telemetry(&raw)));
+            Segment { start, files: [(Camera::Front, path)].into() }
+        }).collect();
+        let trace = |segment, secs| pulse_trace(&segments, Position { segment, secs }, None, true).readings;
+        let a = trace(0, 59.8);
+        assert!(a.iter().any(|p| p.t < 0.0 && p.g == -0.5 && p.fsd));
+        assert!(a.iter().any(|p| p.t > 0.3 && p.g == 0.25 && !p.fsd));
+        assert!(a.iter().all(|p| (-0.901..=9.101).contains(&p.t)));
+        assert!(trace(1, 0.1).iter().any(|p| p.t < 0.0 && p.g == -0.5));
+        assert!(trace(1, 59.8).iter().all(|p| p.t < 0.2));
+        assert_eq!(trace(0, 59.8), a);
+        let at = Position { segment: 0, secs: 59.8 };
+        let end = Position { segment: 0, secs: 59.9 };
+        let cut = pulse_trace(&segments, at, Some((at, end)), true);
+        assert_eq!(cut.readings.len(), 1);
+        assert_eq!(cut.readings[0].t, 0.0);
     }
 
     fn end(a: &Ahead) -> (f32, f32) {
@@ -1083,6 +1362,34 @@ mod tests {
         assert!((Line::new(&a.points).length() - 7.0).abs() < 0.05 && a.accel.abs() < 0.01);
         let (x, z) = end(&a);
         assert!((x - 10.0 * (1.0 - 0.7f32.cos())).abs() < 0.1 && (z - 10.0 * 0.7f32.sin()).abs() < 0.1, "{x} {z}");
+        // Though stopped that long, none of it shows.
+        assert_eq!(a.shown, 0.0);
+    }
+
+    /// The path shows while the car moves: it fades out over `STILL_FADE`
+    /// once the car has stopped, and back in over as long before it moves
+    /// off; a car that goes straight from Reverse into Drive keeps it.
+    #[test]
+    fn it_disappears_while_the_car_is_still() {
+        // 3 m/s, stopped from 2 s to 5 s, then 3 m/s again.
+        let s = series(8.0, false, |t| (if (2.0..5.0).contains(&t) { 0.0 } else { 3.0 }, 0.0, 0.0));
+        let shown = |t: f64| ahead(&s, None, t, NEAR).unwrap().shown;
+        assert_eq!((shown(1.0), shown(6.0)), (1.0, 1.0));
+        // Fading out once stopped, gone by `STILL_FADE` later.
+        let (a, b) = (shown(2.15), shown(2.35));
+        assert!(1.0 > a && a > b && b > 0.0, "{a} {b}");
+        assert_eq!((shown(2.6), shown(3.5), shown(4.4)), (0.0, 0.0, 0.0));
+        // Back in before it moves off.
+        let (a, b) = (shown(4.65), shown(4.85));
+        assert!(0.0 < a && a < b && b < 1.0, "{a} {b}");
+        // Not drawn at all while it's gone.
+        let gear = SeiMetadata { gear_state: 1, ..Default::default() };
+        assert!(Ribbon::new(&gear, ahead(&s, None, 3.5, NEAR).unwrap(), 0.0).is_none());
+        assert!(Ribbon::new(&gear, ahead(&s, None, 2.3, NEAR).unwrap(), 0.0).is_some_and(|r| r.shown > 0.0 && r.shown < 1.0));
+        // From 1 m/s back to 1 m/s forward, 0 for one frame on the way.
+        let s = series_in(|t| if t < 2.0 { 2 } else { 1 }, 4.0, false, |t| (t - 2.0, 0.0, 0.0));
+        let a = ahead(&s, None, 2.0, NEAR).unwrap();
+        assert!(a.shown > 0.9, "{}", a.shown);
     }
 
     #[test]
@@ -1097,7 +1404,115 @@ mod tests {
     }
 
     fn ribbon(points: Vec<(f32, f32)>, engaged: bool, slowing: f32) -> Ribbon {
-        Ribbon { points, engaged, slowing, phase: 0.25 }
+        Ribbon { points, engaged, slowing, phase: 0.25, back: false, shown: 1.0 }
+    }
+
+    /// Reversing with the wheel turned right, the back of the car swings
+    /// right: to the left as the rear camera sees it. The path is the arc
+    /// the wheel says, `REACH_BACK` long at a crawl.
+    #[test]
+    fn reversing_it_swings_the_way_the_wheel_turns() {
+        // 1 m/s back with the wheel at 300 degrees; the heading turns the
+        // other way to Drive's (too slow to be taken into account).
+        let k = curvature(300.0, 1.0);
+        let s = series_in(|_| 2, 10.0, true, |t| (-1.0, -(k * t).to_degrees(), 300.0));
+        let a = ahead(&s, None, 2.0, NEAR).unwrap();
+        assert!(a.back);
+        let (x, z) = end(&a);
+        let far = REACH_BACK.0;
+        let (ex, ez) = (-(1.0 - (far * k).cos()) / k, (far * k).sin() / k);
+        assert!((x as f64 - ex).abs() < 0.05 && (z as f64 - ez).abs() < 0.05, "{x} {z}, expected {ex:.3} {ez:.3}");
+        // Faster, the heading counts: turning the other way in Reverse,
+        // it says the wheel is right (taken as turning against the wheel,
+        // the path came out less than half as sharp).
+        let k = curvature(100.0, 4.0);
+        let s = series_in(|_| 2, 10.0, true, |t| (-4.0, -(4.0 * k * t).to_degrees(), 100.0));
+        let (x, z) = end(&ahead(&s, None, 5.0, NEAR).unwrap());
+        let far = (4.0 * LOOK_SECS).clamp(REACH_BACK.0, REACH_BACK.1);
+        let (ex, ez) = (-(1.0 - (far * k).cos()) / k, (far * k).sin() / k);
+        assert!((x as f64 - ex).abs() < 0.15 && (z as f64 - ez).abs() < 0.15, "{x} {z}, expected {ex:.3} {ez:.3}");
+    }
+
+    /// The path goes no further than where the car changes direction:
+    /// driving up to a space it will reverse into, the path ahead doesn't
+    /// turn with the wheel turned for reversing.
+    #[test]
+    fn it_ends_where_the_car_changes_direction() {
+        let s = series_in(|t| if t < 3.0 { 1 } else { 2 }, 10.0, false, |t| if t < 3.0 { (3.0, 0.0, 0.0) } else { (-1.0, 0.0, 400.0) });
+        let a = ahead(&s, None, 2.0, NEAR).unwrap();
+        assert!(!a.back && end(&a).0.abs() < 0.01, "{:?}", end(&a));
+        let a = ahead(&s, None, 4.0, NEAR).unwrap();
+        assert!(a.back && end(&a).0 < -1.0, "{:?}", end(&a));
+    }
+
+    /// In Reverse the path is on the rear camera, in Drive on the front,
+    /// and in neither when parked or in Neutral.
+    #[test]
+    fn reverse_on_the_rear_camera() {
+        let path = |back| Ahead { points: vec![(0.0, 0.0), (0.0, 5.0)], accel: 0.0, back, shown: 1.0 };
+        let gear = |g| SeiMetadata { gear_state: g, ..Default::default() };
+        assert!(Ribbon::new(&gear(2), path(true), 0.0).is_some_and(|r| r.back));
+        assert!(Ribbon::new(&gear(1), path(false), 0.0).is_some_and(|r| !r.back));
+        assert!(Ribbon::new(&gear(1), path(true), 0.0).is_none() && Ribbon::new(&gear(2), path(false), 0.0).is_none());
+        assert!(Ribbon::new(&gear(0), path(false), 0.0).is_none() && Ribbon::new(&gear(3), path(false), 0.0).is_none());
+    }
+
+    /// The rear camera: the road straight back runs up the middle of its
+    /// picture to the horizon, the bumper's edge is low in it, and the road
+    /// to one side is that side of the middle (the other, mirrored).
+    #[test]
+    fn the_rear_camera_sees_the_road_behind() {
+        let view = SelfDriving { hud: true, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, rear_horizon: None, rear_center: None, rear_fov: None };
+        let lens = view.rear_lens((1280, 960), false);
+        let camera = (1280.0, 960.0);
+        let (u, v) = lens.project((0.0, 1000.0), camera).unwrap();
+        assert!((u - 640.0).abs() < 0.5 && (v - 0.22 * 960.0).abs() < 2.0, "{u} {v}");
+        // Where the bumper's edge is in the footage (about 760 down).
+        let (u, v) = lens.project((0.0, BUMPER), camera).unwrap();
+        assert!((u - 640.0).abs() < 0.5 && (730.0..800.0).contains(&v), "{u} {v}");
+        // Further back, higher up.
+        let rows: Vec<f32> = [0.5, 1.0, 2.0, 4.0, 8.0].iter().map(|z| lens.project((0.0, *z), camera).unwrap().1).collect();
+        assert!(rows.windows(2).all(|w| w[1] < w[0]), "{rows:?}");
+        let (right, _) = lens.project((1.0, 2.0), camera).unwrap();
+        let (mirrored, _) = view.rear_lens((1280, 960), true).project((1.0, 2.0), camera).unwrap();
+        assert!(right > 700.0 && (mirrored - (1280.0 - right)).abs() < 1e-3, "{right} {mirrored}");
+        // Out to the side, still in the picture (it sees 161 degrees across).
+        assert!(lens.project((4.0, 0.5), camera).is_some_and(|(u, _)| u > 1100.0));
+    }
+
+    /// The path on the rear camera: from the bumper back, none of it below
+    /// the bumper's edge; bending the way it turns, the other way mirrored.
+    #[test]
+    fn the_path_on_the_rear_camera() {
+        let view = SelfDriving { hud: true, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, rear_horizon: None, rear_center: None, rear_fov: None };
+        let mut p = Painter::new().unwrap();
+        let lens = view.rear_lens((1280, 960), false);
+        let top = ribbon_top(lens, 960.0) as u32;
+        // Swinging to the left as the camera sees it.
+        let k = 0.15f32;
+        let turning: Vec<(f32, f32)> = (0..=20).map(|i| i as f32 * 0.25).map(|s| (-(1.0 - (k * s).cos()) / k, (k * s).sin() / k)).collect();
+        let shown = Ribbon { back: true, ..ribbon(turning, false, 0.0) };
+        let pic = paint_ribbon(&mut p, &shown, lens, (1280, 960));
+        if let Some(path) = std::env::var_os("SENTRY_DUMP_REAR") {
+            dump(&pic, path.as_ref());
+        }
+        assert_eq!((pic.width, pic.height), (1280, 960 - top));
+        let ink = |pic: &Picture, x0: u32, x1: u32, y0: u32, y1: u32| (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).filter(|(x, y)| alpha(pic, *x, *y - top) > 40).count();
+        // Below the bumper's edge: nothing.
+        assert_eq!(ink(&pic, 0, 1280, 800, 960), 0);
+        // Just past the bumper, across the middle; further up, left of the
+        // middle (where across it the path is, on average).
+        assert!(ink(&pic, 560, 720, 720, 760) > 4000, "{}", ink(&pic, 560, 720, 720, 760));
+        let middle = |pic: &Picture, y0: u32, y1: u32| {
+            let xs: Vec<u32> = (y0..y1).flat_map(|y| (0..1280).map(move |x| (x, y))).filter(|(x, y)| alpha(pic, *x, *y - top) > 40).map(|(x, _)| x).collect();
+            xs.iter().sum::<u32>() as f32 / xs.len().max(1) as f32
+        };
+        let straight = Ribbon { back: true, ..ribbon((0..=20).map(|i| (0.0, i as f32 * 0.25)).collect(), false, 0.0) };
+        let straight = paint_ribbon(&mut p, &straight, lens, (1280, 960));
+        let (ahead, turning) = (middle(&straight, top, 760), middle(&pic, top, 760));
+        assert!((ahead - 640.0).abs() < 2.0 && turning < ahead - 15.0, "{ahead} {turning}");
+        let mirrored = paint_ribbon(&mut p, &shown, view.rear_lens((1280, 960), true), (1280, 960));
+        assert!((middle(&mirrored, top, 760) - (1280.0 - turning)).abs() < 2.0);
     }
 
     /// Alpha at a pixel.
@@ -1107,7 +1522,7 @@ mod tests {
 
     #[test]
     fn the_path_lies_on_the_road() {
-        let view = SelfDriving { hud: true, metric: false, horizon: None, center: None, fov: None };
+        let view = SelfDriving { hud: true, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, rear_horizon: None, rear_center: None, rear_fov: None };
         let lens = view.lens((1280, 960));
         assert!((lens.horizon - 0.5).abs() < 1e-6 && (lens.focal - 1.3737).abs() < 0.01, "{lens:?}");
         let mut p = Painter::new().unwrap();
@@ -1157,7 +1572,7 @@ mod tests {
     /// the bend went long before the outside).
     #[test]
     fn it_fades_evenly_across_its_far_end() {
-        let lens = SelfDriving { hud: false, metric: false, horizon: None, center: None, fov: None }.lens((1280, 960));
+        let lens = SelfDriving { hud: false, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, rear_horizon: None, rear_center: None, rear_fov: None }.lens((1280, 960));
         // A bend to the right, 120 m round and 30 m long.
         let round = 120.0f32;
         let bend: Vec<(f32, f32)> = (0..=120).map(|k| k as f32 * 0.25 / round).map(|a| (round * (1.0 - a.cos()), round * a.sin())).collect();
@@ -1194,14 +1609,19 @@ mod tests {
 
     #[test]
     fn the_corner_shows_speed_and_gear() {
-        let view = SelfDriving { hud: true, metric: false, horizon: None, center: None, fov: None };
+        let view = SelfDriving { hud: true, hud_scale: 1.0, metric: false, horizon: None, center: None, fov: None, rear_horizon: None, rear_center: None, rear_fov: None };
         let m = SeiMetadata { gear_state: 1, vehicle_speed_mps: 28.61, autopilot_state: 1, blinker_on_right: true, ..Default::default() };
         let hud = Hud::new(&view, Some(&m), -1.5, 100);
         assert_eq!(hud, Hud { driving: Some((1, 64, 1)), metric: false, power: -8, blink_left: None, blink_right: Some(true) });
         assert_eq!(Hud::new(&SelfDriving { metric: true, ..view }, Some(&m), 0.0, 500).driving, Some((1, 103, 1)));
         let mut p = Painter::new().unwrap();
-        let pic = paint_hud(&mut p, &hud, (1280, 960));
+        let pic = paint_hud(&mut p, &hud, (1280, 960), 1.0);
         assert_eq!((pic.width, pic.height), (1280, 200));
+        // Twice the size: twice as high, the speed's type twice as big.
+        let big = paint_hud(&mut p, &hud, (1280, 960), 2.0);
+        assert_eq!((big.width, big.height), (1280, 400));
+        let ink = |pic: &Picture| pic.rgba.chunks(4).filter(|px| px[0] > 230 && px[3] > 230).count();
+        assert!(ink(&big) > ink(&pic) * 3, "{} {}", ink(&big), ink(&pic));
         // White type where the speed is, and nowhere else across the
         // top: nothing at the right (the time was there once, and was
         // taken out: the timestamp and the dashboard show it).
@@ -1209,7 +1629,7 @@ mod tests {
         assert!(white(24, 150, 55, 115) > 1500, "{}", white(24, 150, 55, 115));
         assert_eq!((white(400, 1280, 0, 200), white(1100, 1280, 0, 60)), (0, 0));
         // Parked (no telemetry): nothing at all.
-        let parked = paint_hud(&mut p, &Hud::new(&view, None, 0.0, 0), (1280, 960));
+        let parked = paint_hud(&mut p, &Hud::new(&view, None, 0.0, 0), (1280, 960), 1.0);
         assert!(parked.rgba.chunks(4).all(|px| px[3] == 0));
         if let Some(path) = std::env::var_os("SENTRY_DUMP_HUD") {
             dump(&pic, path.as_ref());

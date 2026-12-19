@@ -3,6 +3,7 @@
 //! the compositor lays over the cameras. Drawn only when what they show
 //! changes.
 
+use crate::dashboard::pulse;
 use iced::advanced::renderer::Headless;
 use iced::{Color, Element, Font, Pixels, Size, Theme};
 
@@ -21,6 +22,10 @@ pub struct Picture {
 
 impl Painter {
     pub fn new() -> Option<Self> {
+        Self::with_backend("tiny-skia")
+    }
+
+    pub(crate) fn with_backend(backend: &str) -> Option<Self> {
         // The app's fonts (the window loads them too; a command-line export
         // has no window).
         static FONTS: std::sync::Once = std::sync::Once::new();
@@ -31,7 +36,7 @@ impl Painter {
                 }
             }
         });
-        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(Font::with_name("Inter"), Pixels(14.0), Some("tiny-skia")))?;
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(Font::with_name("Inter"), Pixels(14.0), Some(backend)))?;
         Some(Painter { renderer })
     }
 
@@ -394,25 +399,23 @@ pub struct Dashboard {
     /// width. None: across the cameras, above or below them.
     pub data_bar: Option<(f32, f32, f32)>,
     pub date_bar: Option<(f32, f32, f32)>,
-    /// Label Size, Value Size and the date bar's size, as earlier versions'
-    /// editor had them (0.75 to 2, 1 the usual size).
+    /// Text Size and the date bar's size (0.75 to 2, 1 the usual size).
     pub sizes: DashSizes,
 }
 
 /// The dashboard's text sizes (see Dashboard::sizes).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DashSizes {
-    /// The small words: the speed's unit and the time.
-    pub label: f32,
-    /// The numbers, icons and main data.
-    pub value: f32,
+    /// Its numbers, words and icons: earlier versions' Label Size and
+    /// Value Size, one size now.
+    pub text: f32,
     /// Tesla Mobile's date bar text.
     pub date: f32,
 }
 
 impl Default for DashSizes {
     fn default() -> Self {
-        DashSizes { label: 1.0, value: 1.0, date: 1.0 }
+        DashSizes { text: 1.0, date: 1.0 }
     }
 }
 
@@ -434,15 +437,18 @@ pub enum DashStyle {
     Compact,
     /// Full-width bars added above and below the cameras.
     TeslaMobile,
+    /// A glass panel with a scrolling longitudinal G-force graph.
+    Pulse,
 }
 
 impl DashStyle {
-    pub const ALL: [DashStyle; 2] = [DashStyle::Compact, DashStyle::TeslaMobile];
+    pub const ALL: [Self; 3] = [Self::Compact, Self::TeslaMobile, Self::Pulse];
 
     pub fn key(self) -> &'static str {
         match self {
             DashStyle::Compact => "compact",
             DashStyle::TeslaMobile => "tesla-mobile",
+            DashStyle::Pulse => "pulse",
         }
     }
 
@@ -454,6 +460,7 @@ impl DashStyle {
         match self {
             DashStyle::Compact => "ui.export.compact",
             DashStyle::TeslaMobile => "ui.export.teslaMobile",
+            DashStyle::Pulse => "ui.dashboard.pulse",
         }
     }
 }
@@ -511,11 +518,19 @@ impl Dashboard {
     /// Pixels of width per share.
     pub const UNIT: f64 = 1920.0 * 1.15;
 
-    /// 1920 x share x 1.15 wide (at most the frame less
-    /// 80 px), 8.57 times as wide as high.
+    /// Pulse follows the frame on small exports. Compact keeps its
+    /// original fixed reference width.
+    pub fn unit(&self, frame_w: u32) -> f64 {
+        match self.style {
+            DashStyle::Pulse => frame_w.min(1920) as f64 * 1.15,
+            _ => Self::UNIT,
+        }
+    }
+
     pub fn size(&self, frame_w: u32) -> Size<u32> {
-        let w = ((Self::UNIT * self.share).round() as u32).min(frame_w.saturating_sub(80)).max(80);
-        Size::new(w, ((w as f64 / 8.57).round() as u32).max(20))
+        let w = ((self.unit(frame_w) * self.share).round() as u32).min(frame_w.saturating_sub(80)).max(80);
+        let h = if self.style == DashStyle::Pulse { pulse::height(w as f32).round() as u32 } else { (w as f64 / 8.57).round() as u32 };
+        Size::new(w, h.max(20))
     }
 
     /// Its top-left in its corner of a `frame_w` x `frame_h` box (where
@@ -535,14 +550,14 @@ impl Dashboard {
         ((x + dx).max(0.0), (y + dy).max(0.0))
     }
 
-    pub fn paint(&self, painter: &mut Painter, state: &DashState, frame_w: u32) -> Picture {
+    pub fn paint(&self, painter: &mut Painter, state: &DashState, frame_w: u32, trace: Vec<pulse::Reading>) -> Picture {
         let size = self.size(frame_w);
         // Magnified from the design size; a smaller one shrinks inside
         // instead, as on a small playback tile.
         let ratio = size.width as f32 / Self::DESIGN_WIDTH;
         let (scale, inner) = if ratio >= 1.0 { (ratio, 1.0) } else { (1.0, ratio) };
         let height = size.height as f32 / scale;
-        let dash = crate::dashboard::compact::<()>(crate::dashboard::Dash {
+        let dash = crate::dashboard::Dash {
             telemetry: state.telemetry.as_ref(),
             time: state.time.clone(),
             metric: self.metric,
@@ -552,10 +567,13 @@ impl Dashboard {
             scale: inner,
             accel: self.accel,
             steering: state.steering,
-            label: self.sizes.label,
-            value: self.sizes.value,
-        });
-        painter.paint_scaled::<()>(Self::bar(dash, self.glass > 0.0, height, 6.0), size, scale)
+            label: self.sizes.text,
+            value: self.sizes.text,
+        };
+        if self.style == DashStyle::Pulse {
+            return painter.paint::<()>(pulse::view(dash, trace), size);
+        }
+        painter.paint_scaled::<()>(Self::bar(crate::dashboard::compact(dash), self.glass > 0.0, height, 6.0), size, scale)
     }
 
     /// The compact dashboard on its glass (or the dark bar), `height`
@@ -588,8 +606,12 @@ impl Dashboard {
     /// height, corner radius) and blur deviation. None without glass or
     /// for Tesla Mobile's bars.
     pub fn frost(&self, [x, y, w, h]: [f32; 4]) -> Option<([f32; 5], f32)> {
-        if self.glass <= 0.0 || self.style != DashStyle::Compact {
+        if self.glass <= 0.0 || self.style == DashStyle::TeslaMobile {
             return None;
+        }
+        if self.style == DashStyle::Pulse {
+            let scale = w / pulse::SIZE.width;
+            return Some(([x, y, w, h, pulse::RADIUS * scale], self.glass * scale));
         }
         // The design is magnified to this size (or shrinks inside it).
         let scale = (w / Self::DESIGN_WIDTH).max(1.0);
@@ -860,7 +882,7 @@ mod tests {
         };
         let started = std::time::Instant::now();
         let width: u32 = std::env::var("SENTRY_DUMP_WIDTH").ok().and_then(|v| v.parse().ok()).unwrap_or(3258);
-        let pic = d.paint(&mut p, &state, width);
+        let pic = d.paint(&mut p, &state, width, Vec::new());
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         if width == 3258 {
             assert_eq!((pic.width, pic.height), (773, 90));
@@ -870,7 +892,7 @@ mod tests {
         }
         let again = std::time::Instant::now();
         for _ in 0..10 {
-            d.paint(&mut p, &state, 3258);
+            d.paint(&mut p, &state, 3258, Vec::new());
         }
         println!("dashboard: first {ms:.1} ms, then {:.2} ms each", again.elapsed().as_secs_f64() * 100.0);
         if let Some(path) = std::env::var_os("SENTRY_DUMP_OVERLAY") {

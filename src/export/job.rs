@@ -9,6 +9,7 @@ use super::compose::{Compositor, Placement};
 use super::encode::{EncodeSettings, FrameSink};
 use super::mp4_writer::Mp4Writer;
 use super::source::Source;
+use super::overlay::DashStyle;
 use crate::library::{Camera, Segment};
 use crate::export::encode::Format;
 use anyhow::{bail, Result};
@@ -568,10 +569,19 @@ pub fn preview(req: &Request, at: Position, max_width: u32, with_pieces: bool) -
     Ok(Preview { width: w, height: h, shown, rgba, base, pieces, route: capture.route, route_range, route_source, sheet: plan.layout.frame, grid: plan.layout.grid })
 }
 
-/// The Self-Driving view in an export: as set up, the front camera it is
-/// seen through, and that camera's place and size in the frame.
+/// The Self-Driving view in an export: as set up, and the cameras it is
+/// drawn on: the front (the path in Drive, and the speed and gear) and the
+/// rear (the path in Reverse), where they are in it.
 struct SelfDrivingAt {
     view: super::fsd::SelfDriving,
+    front: Option<OnCamera>,
+    rear: Option<OnCamera>,
+}
+
+/// A camera the Self-Driving view is drawn on: seen through `lens`, its
+/// place and size in the frame.
+#[derive(Clone, Copy)]
+struct OnCamera {
     lens: super::fsd::Lens,
     x: f32,
     y: f32,
@@ -684,16 +694,25 @@ fn encode_all(
     // earlier versions did (looked for at the start of each minute and in
     // the middle of the range).
     let mut dashboard = req.dashboard;
-    // The Self-Driving view: over the front camera, where that is in the
-    // frame, through the camera its footage is from.
-    let mut self_driving = req.self_driving.zip(req.tiles.iter().position(|t| t.camera == Camera::Front)).map(|(view, i)| {
-        let (x, y, w, h) = rects[i];
-        let size = ((w as u32).max(1), (h as u32).max(1));
-        let footage = req.segments.iter().find_map(|s| s.files.get(&Camera::Front)).and_then(|p| track_of(p)).map(|t| (t.width, t.height));
-        SelfDrivingAt { view, lens: view.lens(footage.unwrap_or(size)), x, y, size }
+    // The Self-Driving view: over the front camera, and in Reverse the
+    // rear, where they are in the frame, through the cameras their footage
+    // is from (the rear's mirrored as it's shown).
+    let on = |camera: Camera| {
+        req.tiles.iter().position(|t| t.camera == camera).map(|i| {
+            let (x, y, w, h) = rects[i];
+            let size = ((w as u32).max(1), (h as u32).max(1));
+            let footage = req.segments.iter().find_map(|s| s.files.get(&camera)).and_then(|p| track_of(p)).map(|t| (t.width, t.height));
+            (x, y, size, footage.unwrap_or(size))
+        })
+    };
+    let mut self_driving = req.self_driving.and_then(|view| {
+        let front = on(Camera::Front).map(|(x, y, size, footage)| OnCamera { lens: view.lens(footage), x, y, size });
+        let mirror = req.mirror && Camera::Back.mirrored();
+        let rear = on(Camera::Back).map(|(x, y, size, footage)| OnCamera { lens: view.rear_lens(footage, mirror), x, y, size });
+        (front.is_some() || rear.is_some()).then_some(SelfDrivingAt { view, front, rear })
     });
-    let compact = dashboard.is_some_and(|d| d.style == super::overlay::DashStyle::Compact);
-    if capture.is_none() && (compact || self_driving.is_some()) {
+    let overlay = dashboard.is_some_and(|d| d.style != DashStyle::TeslaMobile);
+    if capture.is_none() && (overlay || self_driving.is_some()) {
         let mut probe = super::source::Telemetry::new();
         let mut seen = std::collections::HashSet::new();
         let mut points: Vec<(usize, f64)> = plan.frames.iter().copied().filter(|(s, _)| seen.insert(*s)).collect();
@@ -701,7 +720,7 @@ fn encode_all(
         if !points.into_iter().any(|(s, t)| probe.at(&req.segments, s, t).is_some()) {
             log::warn!("export: no telemetry in this range; exporting without the dashboard and the Self-Driving view");
             warnings.push("ui.notifications.noTelemetryData");
-            if compact {
+            if overlay {
                 dashboard = None;
             }
             self_driving = None;
@@ -777,16 +796,28 @@ fn encode_all(
     // first few KB each frame: round trips on a network share), and with
     // the Self-Driving view the path from the car at each frame.
     let telemetry = (dashboard.is_some() || req.minimap.is_some() || self_driving.is_some()).then(|| {
-        let (tx, rx) = mpsc::sync_channel::<(Option<crate::sei::SeiMetadata>, Option<super::fsd::Ahead>)>(256);
+        let (tx, rx) = mpsc::sync_channel(256);
+        let pulse_range = dashboard.filter(|d| d.style == DashStyle::Pulse).map(|_| (req.start, req.end));
         let (frames, segments, cancel) = (frames.clone(), segments.clone(), cancel.clone());
-        // How near the road is at the bottom of the front camera's picture.
-        let near = self_driving.as_ref().map(|sd| sd.lens.nearest((sd.size.0 as f32, sd.size.1 as f32)));
+        // How near the road is at the bottom of the front camera's picture
+        // (without it, only the path in Reverse is drawn).
+        let near = self_driving.as_ref().map(|sd| sd.front.map_or(5.0, |f| f.lens.nearest((f.size.0 as f32, f.size.1 as f32))));
         let _ = std::thread::Builder::new().name("export-telemetry".into()).spawn(move || {
             let mut reader = super::source::Telemetry::new();
             for &(segment, t) in frames.iter() {
-                let m = reader.at(&segments, segment, t);
+                let (m, trace) = if pulse_range.is_some() {
+                    match reader.frame(&segments, segment, t) {
+                        Some((secs, m)) => {
+                            let trace = super::fsd::pulse_trace(&segments, Position { segment, secs }, pulse_range, true);
+                            (Some(m), trace.readings)
+                        }
+                        None => (None, Vec::new()),
+                    }
+                } else {
+                    (reader.at(&segments, segment, t), Vec::new())
+                };
                 let ahead = near.filter(|_| m.is_some()).and_then(|near| super::fsd::ahead_at(&segments, segment, t, near));
-                if cancel.load(Ordering::Relaxed) || tx.send((m, ahead)).is_err() {
+                if cancel.load(Ordering::Relaxed) || tx.send((m, ahead, trace)).is_err() {
                     return;
                 }
             }
@@ -875,9 +906,9 @@ fn encode_all(
                 stamp = Some((wall, compositor.overlay(&picture, old)));
             }
         }
-        let (m, ahead) = match telemetry.as_ref() {
+        let (m, ahead, trace) = match telemetry.as_ref() {
             Some(rx) => rx.recv().map_err(|_| anyhow!("the telemetry reader stopped"))?,
-            None => (None, None),
+            None => (None, None, Vec::new()),
         };
         let car = m.as_ref().and_then(crate::map::car);
         // The blinkers flash from when they come on.
@@ -893,21 +924,24 @@ fn encode_all(
         // shows does.
         if let (Some(sd), Some(p)) = (self_driving.as_ref(), painter.as_mut()) {
             let accel = ahead.as_ref().map_or(0.0, |a| a.accel);
-            let ribbon = m.as_ref().zip(ahead).and_then(|(m, a)| super::fsd::Ribbon::new(m, a, chevrons));
+            // On the camera that shows it: the front in Drive, the rear in
+            // Reverse.
+            let shown_on = |r: &super::fsd::Ribbon| if r.back { sd.rear } else { sd.front };
+            let ribbon = m.as_ref().zip(ahead).and_then(|(m, a)| super::fsd::Ribbon::new(m, a, chevrons)).filter(|r| shown_on(r).is_some());
             if ribbon.as_ref().is_some_and(|r| r.slowing > 0.0) {
                 chevrons = (chevrons + super::fsd::CHEVRON_RATE / FPS as f32).fract();
             }
             if ribbon != path.0 {
-                if let Some(r) = ribbon.as_ref() {
-                    let picture = super::fsd::paint_ribbon(p, r, sd.lens, sd.size);
+                if let Some((r, on)) = ribbon.as_ref().and_then(|r| Some((r, shown_on(r)?))) {
+                    let picture = super::fsd::paint_ribbon(p, r, on.lens, on.size);
                     path.1 = Some(compositor.overlay(&picture, path.1.take()));
                 }
                 path.0 = ribbon;
             }
-            if sd.view.hud {
+            if let Some(front) = sd.front.filter(|_| sd.view.hud) {
                 let hud = super::fsd::Hud::new(&sd.view, m.as_ref(), accel, blink_ms);
                 if readout.as_ref().map(|(shown, _)| shown) != Some(&hud) {
-                    let picture = super::fsd::paint_hud(p, &hud, sd.size);
+                    let picture = super::fsd::paint_hud(p, &hud, front.size, sd.view.hud_scale);
                     let old = readout.take().map(|(_, o)| o);
                     readout = Some((hud, compositor.overlay(&picture, old)));
                 }
@@ -923,15 +957,17 @@ fn encode_all(
                 // The compact style shows the date with the time (Tesla Mobile has a
                 // date bar of its own).
                 let time = match d.style {
-                    super::overlay::DashStyle::Compact => crate::dashboard::date_and_time(wall, d.h24, d.date_format),
-                    _ => crate::dashboard::time_of_day(wall.rem_euclid(86400), d.h24),
+                    DashStyle::Compact => crate::dashboard::date_and_time(wall, d.h24, d.date_format),
+                    DashStyle::TeslaMobile => crate::dashboard::time_of_day(wall.rem_euclid(86400), d.h24),
+                    DashStyle::Pulse => String::new(),
                 };
                 let state = super::overlay::DashState { telemetry: m.clone(), time, steering: angle, blink_ms };
-                let signature = state.signature(d.metric);
-                if dash.as_ref().map(|(s, _)| s) != Some(&signature) {
+                // The Pulse trace moves even at constant speed and steering.
+                let signature = if d.style == DashStyle::Pulse { String::new() } else { state.signature(d.metric) };
+                if d.style == DashStyle::Pulse || dash.as_ref().map(|(s, _)| s) != Some(&signature) {
                     let picture = match (d.style, layout.dashboard) {
-                        (super::overlay::DashStyle::TeslaMobile, Some(r)) => super::tesla_mobile::paint_data(p, r.w as u32, r.h as u32, &state, d.metric, !d.bar_on_top(), (d.sizes.label, d.sizes.value)),
-                        _ => d.paint(p, &state, layout.grid.0),
+                        (super::overlay::DashStyle::TeslaMobile, Some(r)) => super::tesla_mobile::paint_data(p, r.w as u32, r.h as u32, &state, d.metric, !d.bar_on_top(), (d.sizes.text, d.sizes.text)),
+                        _ => d.paint(p, &state, layout.grid.0, trace),
                     };
                     if capture.is_some() {
                         dash_picture = Some(picture.clone());
@@ -958,12 +994,13 @@ fn encode_all(
         // The Self-Driving view under the rest; it stays on its camera (in
         // a preview it is part of the camera's piece).
         if let Some(sd) = self_driving.as_ref() {
-            if let (Some(_), Some(o)) = (path.0.as_ref(), path.1.as_ref()) {
-                overlays.push((o, sd.x, sd.y + super::fsd::ribbon_top(sd.lens, sd.size.1 as f32)));
+            let on = path.0.as_ref().and_then(|r| if r.back { sd.rear } else { sd.front });
+            if let (Some(on), Some(o)) = (on, path.1.as_ref()) {
+                overlays.push((o, on.x, on.y + super::fsd::ribbon_top(on.lens, on.size.1 as f32)));
                 kinds.push(None);
             }
-            if let Some((_, o)) = readout.as_ref() {
-                overlays.push((o, sd.x, sd.y));
+            if let (Some((_, o)), Some(front)) = (readout.as_ref(), sd.front) {
+                overlays.push((o, front.x, front.y));
                 kinds.push(None);
             }
         }

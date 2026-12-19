@@ -510,7 +510,7 @@ https://github.com/BurntSushi/aho-corasick
 Copyright (c) 2015 Andrew Gallant
 MIT: the standard text in "Standard licence texts: MIT", above.
 
-anyhow 1.0.104 (MIT OR Apache-2.0)
+anyhow 1.0.105 (MIT OR Apache-2.0)
 https://github.com/dtolnay/anyhow
 MIT: the standard text in "Standard licence texts: MIT", above.
 
@@ -2129,6 +2129,16 @@ itoa 1.0.18 (MIT OR Apache-2.0)
 https://github.com/dtolnay/itoa
 MIT: the standard text in "Standard licence texts: MIT", above.
 
+jiff 1.1.0 (Unlicense OR MIT)
+https://github.com/BurntSushi/jiff
+Copyright (c) 2015 Andrew Gallant
+MIT: the standard text in "Standard licence texts: MIT", above.
+
+jiff-core 1.1.0 (Unlicense OR MIT)
+https://github.com/BurntSushi/jiff
+Copyright (c) 2015 Andrew Gallant
+MIT: the standard text in "Standard licence texts: MIT", above.
+
 kamadak-exif 0.6.2 (BSD-2-Clause)
 https://github.com/kamadak/exif-rs
 --- kamadak-exif 0.6.2: LICENSE ---
@@ -2191,9 +2201,9 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF 
 NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
-libloading 0.9.0 (ISC)
+libloading 0.9.1 (ISC)
 https://github.com/nagisa/rust_libloading/
-libloading 0.9.0: LICENSE: the same text as libloading 0.8.9: LICENSE, above.
+libloading 0.9.1: LICENSE: the same text as libloading 0.8.9: LICENSE, above.
 
 libm 0.2.16 (MIT)
 https://github.com/rust-lang/compiler-builtins
@@ -2926,17 +2936,17 @@ https://github.com/googlefonts/fontations
 Copyright (c) 2019 Fontations Developers
 MIT: the standard text in "Standard licence texts: MIT", above.
 
-regex 1.13.1 (MIT OR Apache-2.0)
+regex 1.13.2 (MIT OR Apache-2.0)
 https://github.com/rust-lang/regex
 Copyright (c) 2014 The Rust Project Developers
 MIT: the standard text in "Standard licence texts: MIT", above.
 
-regex-automata 0.4.18 (MIT OR Apache-2.0)
+regex-automata 0.4.19 (MIT OR Apache-2.0)
 https://github.com/rust-lang/regex
 Copyright (c) 2014 The Rust Project Developers
 MIT: the standard text in "Standard licence texts: MIT", above.
 
-regex-syntax 0.8.11 (MIT OR Apache-2.0)
+regex-syntax 0.8.12 (MIT OR Apache-2.0)
 https://github.com/rust-lang/regex
 Copyright (c) 2014 The Rust Project Developers
 MIT: the standard text in "Standard licence texts: MIT", above.
@@ -3049,7 +3059,7 @@ MIT: the standard text in "Standard licence texts: MIT", above.
 
 rustix 1.1.6: COPYRIGHT: the same text as rustix 0.38.44: COPYRIGHT, above.
 
-rustls 0.23.46 (Apache-2.0 OR ISC OR MIT)
+rustls 0.23.48 (Apache-2.0 OR ISC OR MIT)
 https://github.com/rustls/rustls
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
 MIT: the standard text in "Standard licence texts: MIT", above.
@@ -3127,7 +3137,7 @@ serde_repr 0.1.21 (MIT OR Apache-2.0)
 https://github.com/dtolnay/serde-repr
 MIT: the standard text in "Standard licence texts: MIT", above.
 
-sha2 0.11.1 (MIT OR Apache-2.0)
+sha2 0.11.3 (MIT OR Apache-2.0)
 https://github.com/RustCrypto/hashes
 Copyright (c) 2016-2026 The RustCrypto Project Developers
 Copyright (c) 2016 Artyom Pavlov
@@ -3395,7 +3405,7 @@ https://github.com/tokio-rs/tracing
 Copyright (c) 2019 Tokio Contributors
 MIT: the standard text in "Standard licence texts: MIT", above.
 
-trash 5.3.0 (MIT)
+trash 5.4.0 (MIT)
 https://github.com/ArturKovacs/trash
 Copyright 2019 Artúr Barnabás Kovács
 MIT: the standard text in "Standard licence texts: MIT", above.
@@ -3602,7 +3612,7 @@ utf8-zero 0.8.1 (MIT OR Apache-2.0)
 https://github.com/algesten/utf8-zero
 MIT: the standard text in "Standard licence texts: MIT", above.
 
-uuid 1.29.2 (Apache-2.0 OR MIT)
+uuid 1.29.3 (Apache-2.0 OR MIT)
 https://github.com/uuid-rs/uuid
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon

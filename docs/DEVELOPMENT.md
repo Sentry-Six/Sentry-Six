@@ -73,6 +73,8 @@ Environment variables for diagnosing problems:
 | `SENTRY_STUDIO_COPY_FRAMES=1` (macOS) | copies decoded pictures instead of showing the decoder's own textures |
 | `SENTRY_STUDIO_TILES`, `SENTRY_STUDIO_TILES_INDEX` | uses a local map tile server or index |
 | `SENTRY_STUDIO_GST_ENCODER=<element>` (Linux) | exports with one GStreamer encoder (e.g. `x264enc`) instead of the best available |
+| SENTRY_EXPORT_DASHBOARD=compact\|tesla-mobile\|pulse | selects a dashboard for the export check. Pulse uses recorded telemetry within the selected range |
+| SENTRY_EXPORT_METRIC=1 | uses km/h for the dashboard and Self-Driving export checks |
 | `SENTRY_EXPORT_GST=1` (macOS, with Homebrew's GStreamer) | exports through GStreamer, as on Linux |
 | `SENTRY_EXPORT_PORTABLE=1` (macOS) | exports through memory, as Windows and Linux do, instead of straight into the encoder's frames |
 

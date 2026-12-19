@@ -13,6 +13,36 @@ use iced::widget::{button, canvas, column, container, image, row, svg, text, Spa
 use iced::{Alignment, Color, Element, Length, Point, Radians, Rectangle, Renderer, Theme};
 use std::sync::OnceLock;
 
+pub mod pulse;
+
+/// The playback styles, in the order shown in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    Default,
+    Compact,
+    Pulse,
+}
+
+impl Layout {
+    pub const ALL: [Self; 3] = [Self::Default, Self::Compact, Self::Pulse];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Compact => "compact",
+            Self::Pulse => "pulse",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        crate::i18n::t(match self {
+            Self::Default => "ui.settings.default",
+            Self::Compact => "ui.export.compact",
+            Self::Pulse => "ui.dashboard.pulse",
+        })
+    }
+}
+
 /// The dashboard's blue accent.
 pub const BLUE: Color = Color { r: 0.0, g: 72.0 / 255.0, b: 1.0, a: 1.0 };
 const GREEN: Color = Color { r: 0x34 as f32 / 255.0, g: 0xd3 as f32 / 255.0, b: 0x99 as f32 / 255.0, a: 1.0 };
@@ -412,11 +442,17 @@ fn accel_view<'a, M: 'a>(mode: AccelMode, pct: f64, pedal: &Pedal, size: f32) ->
     }
 }
 
+/// Tesla SEI Y points backwards. Use forward-positive G for the
+/// longitudinal value, the dot and Pulse, leaving the recording intact.
+fn longitudinal_g(sei: &SeiMetadata) -> f64 {
+    0.0 - sei.linear_acceleration_mps2_y / 9.81
+}
+
 /// The G-force meter's dot position on its 60-unit face for an
 /// acceleration (25 units per G, clamped at 2 G, up is forwards).
 pub fn gforce_point(sei: &SeiMetadata) -> (f32, f32) {
     let gx = (sei.linear_acceleration_mps2_x / 9.81).clamp(-2.0, 2.0) as f32;
-    let gy = (sei.linear_acceleration_mps2_y / 9.81).clamp(-2.0, 2.0) as f32;
+    let gy = longitudinal_g(sei).clamp(-2.0, 2.0) as f32;
     (30.0 + gx * 25.0, 30.0 - gy * 25.0)
 }
 
@@ -674,7 +710,7 @@ pub fn full<'a, M: Clone + 'a>(d: Dash<'_>, f: Full<'_, M>) -> Element<'a, M> {
 
     // Instruments: G-force with its two values, then the compass.
     let gx = sei.linear_acceleration_mps2_x / 9.81;
-    let gy = sei.linear_acceleration_mps2_y / 9.81;
+    let gy = longitudinal_g(sei);
     let dot = if gy < -0.3 {
         theme::ERROR
     } else if gy > 0.3 {
@@ -778,7 +814,7 @@ mod tests {
 
     #[test]
     fn gforce_points() {
-        let sei = SeiMetadata { linear_acceleration_mps2_x: 9.81, linear_acceleration_mps2_y: -9.81 * 3.0, ..Default::default() };
+        let sei = SeiMetadata { linear_acceleration_mps2_x: 9.81, linear_acceleration_mps2_y: 9.81 * 3.0, ..Default::default() };
         // 1 G right: 25 units right; 3 G of braking clamps at 2 G, downwards.
         assert_eq!(gforce_point(&sei), (55.0, 80.0));
         assert_eq!(AccelMode::from_key("sidebar"), Some(AccelMode::SideBar));

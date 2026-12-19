@@ -54,10 +54,12 @@ Not affiliated with Tesla, Inc. Unrelated to the Sentry (sentry.io) error-monito
     - VA-API or NVDEC on Linux, through GStreamer.
 - **SEI telemetry**
   - Speed, gear, Autopilot and Self-Driving state, pedals, steering, blinkers and G-force.
-  - Full and compact dashboards, floating or fixed to the front camera.
+  - Default, Compact and Pulse dashboards in **Settings → Playback & Overlays → Dashboard**. Pulse floats by default. Drag it across the cameras or enable **Fixed to Front Camera** to pin it at the bottom of the front view. Compact and Pulse remember their pin settings separately.
+  - Pulse plots ten seconds of recorded longitudinal G-force around the playhead. Red shows deceleration, green shows acceleration and blue marks Self Driving. A short centered filter reduces road vibration and flicker in both playback and export. The pedal icons follow their own telemetry, so the car can slow down with both icons off.
   - *Requires Tesla software 2025.44.25 or newer, on Hardware 3 (HW3/AI3) or newer.*
 - **Export**
   - Export a clip with any cameras, the dashboard, map and timestamp, in H.264 or HEVC (AV1 where the computer supports it).
+  - Choose Compact, Tesla Mobile or Pulse under **Export Video → Overlays → Dashboard**. The player and export remember separate choices.
   - Lay it out in the full-window editor: drag and resize everything, blur out plates and faces, and preview it playing.
   - Share it as a link that expires; your shared clips are in Settings.
 - **Map**
