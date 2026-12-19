@@ -205,7 +205,7 @@ impl<M> canvas::Program<M> for Panel<'_> {
             let lit = on && (!d.playing || d.blink_ms < 400);
             f.draw_svg(
                 Rectangle::new(Point::new(x - 13.5, 23.0), Size::new(27.0, 23.625)),
-                iced::advanced::svg::Svg::new(arrow.clone()).color(if on { GREEN } else { Color::WHITE }).opacity(if lit { 1.0 } else { 0.16 }),
+                iced::advanced::svg::Svg::new(arrow.clone()).color(if on { GREEN } else { Color::WHITE }).opacity(if lit { 1.0_f32 } else { 0.16_f32 }),
             );
         }
         let speed = m.vehicle_speed_mps.abs() * if d.metric { 3.6 } else { 2.236_936_292_054_402 };
