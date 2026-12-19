@@ -1,6 +1,41 @@
 {
   "versions": [
     {
+      "version": "2026.51.1",
+      "date": "2026-12-19",
+      "title": "Pulse and Self-Driving View",
+      "changes": [
+        {
+          "type": "feature",
+          "description": "Choose Pulse in Settings > Playback & Overlays > Dashboard for a ten-second G-force graph. Drag it across the cameras or pin it to the front camera."
+        },
+        {
+          "type": "feature",
+          "description": "Choose Pulse in Export Video > Overlays > Dashboard without changing the dashboard you use for playback."
+        },
+        {
+          "type": "feature",
+          "description": "Self-Driving View in Export Video > Overlays draws the car's path on the front camera in Drive and on the back camera in Reverse."
+        },
+        {
+          "type": "improvement",
+          "description": "Pulse smooths out bumps in the G-force reading. The brake and accelerator icons show pedal use separately, so you can see when the car slows down with both pedals off."
+        },
+        {
+          "type": "improvement",
+          "description": "The map in an export follows the full route, including stretches skipped in a time-lapse."
+        },
+        {
+          "type": "fix",
+          "description": "The G-force meter now shows a positive value when the car speeds up and a negative value when it slows down."
+        },
+        {
+          "type": "fix",
+          "description": "Deleting the last clip on a date removes that date from the library right away."
+        }
+      ]
+    },
+    {
       "version": "2026.46.6",
       "date": "2026-11-15",
       "title": "Sidebar and 8x",
