@@ -6,6 +6,7 @@
 //! keys use the earlier defaults, except glass blur (13 px) and place names
 //! (on, like Sentry Drive).
 
+use crate::dashboard::Layout as DashboardLayout;
 use crate::library::{Camera, GRID, SLOT_KEYS};
 use base64::Engine;
 use serde_json::Value;
@@ -41,13 +42,12 @@ pub struct Settings {
     /// The language (`language`: en, es, fr, de, zh, ja, ko, pt, ru, it, nl,
     /// pl, tr).
     pub language: String,
-    /// The dashboard: shown at all (`dashboardEnabled`), the compact
-    /// strip instead of the full panel (`dashboardLayout` "compact"),
-    /// the compact one fixed to the front camera (`compactDashboardFixed`),
-    /// and how the accelerator is drawn (`accelPedMode`).
+    /// The dashboard layout and visibility, independent front-camera
+    /// pins for Compact and Pulse, and the accelerator display (`accelPedMode`).
     pub dashboard_enabled: bool,
-    pub dashboard_compact: bool,
+    pub dashboard_layout: DashboardLayout,
     pub compact_fixed: bool,
+    pub pulse_fixed: bool,
     pub accel_mode: crate::dashboard::AccelMode,
     /// The GPS map: shown (`mapEnabled`, on by default), dark style
     /// (`mapDarkMode`), and FSD event markers on it (`showFsdEvents`).
@@ -97,7 +97,7 @@ pub struct Settings {
     pub export_dashboard: bool,
     pub export_dash_position: String,
     pub export_dash_size: String,
-    /// `exportDashboardStyle` ("compact", "tesla-mobile") and Tesla
+    /// `exportDashboardStyle` ("compact", "tesla-mobile", "pulse") and Tesla
     /// Mobile's bar (`exportDashboardPositionTeslaMobile`: bottom or top).
     pub export_dash_style: String,
     pub export_dash_tm_top: bool,
@@ -188,6 +188,25 @@ pub struct Settings {
     pub drive_data_bookmark: Option<Vec<u8>>,
 }
 
+impl Settings {
+    /// When undocked, each overlay remembers its own pin setting.
+    pub fn dashboard_fixed(&self) -> bool {
+        match self.dashboard_layout {
+            DashboardLayout::Default => false,
+            DashboardLayout::Compact => self.compact_fixed,
+            DashboardLayout::Pulse => self.pulse_fixed,
+        }
+    }
+
+    pub fn set_dashboard_fixed(&mut self, fixed: bool) {
+        match self.dashboard_layout {
+            DashboardLayout::Default => {}
+            DashboardLayout::Compact => self.compact_fixed = fixed,
+            DashboardLayout::Pulse => self.pulse_fixed = fixed,
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -217,8 +236,9 @@ impl Default for Settings {
             map_dark: false,
             show_fsd_events: true,
             dashboard_enabled: true,
-            dashboard_compact: false,
+            dashboard_layout: DashboardLayout::Default,
             compact_fixed: true,
+            pulse_fixed: false,
             accel_mode: crate::dashboard::AccelMode::IconBar,
             last_export_folder: None,
             export_quality: "high".into(),
@@ -545,8 +565,9 @@ pub fn to_json(s: &Settings) -> Value {
         "mapDarkMode": s.map_dark,
         "showFsdEvents": s.show_fsd_events,
         "dashboardEnabled": s.dashboard_enabled,
-        "dashboardLayout": if s.dashboard_compact { "compact" } else { "default" },
+        "dashboardLayout": s.dashboard_layout.key(),
         "compactDashboardFixed": s.compact_fixed,
+        "pulseDashboardFixed": s.pulse_fixed,
         "accelPedMode": s.accel_mode.key(),
         "sentryCameraHighlight": s.sentry_glow,
         "savedCameraHighlight": s.saved_glow,
@@ -864,10 +885,13 @@ fn apply(s: &mut Settings, v: &Value) {
         s.dashboard_enabled = b;
     }
     if let Some(l) = v.get("dashboardLayout").and_then(Value::as_str) {
-        s.dashboard_compact = l == "compact";
+        s.dashboard_layout = DashboardLayout::ALL.into_iter().find(|d| d.key() == l).unwrap_or(DashboardLayout::Default);
     }
     if let Some(b) = v.get("compactDashboardFixed").and_then(Value::as_bool) {
         s.compact_fixed = b;
+    }
+    if let Some(b) = v.get("pulseDashboardFixed").and_then(Value::as_bool) {
+        s.pulse_fixed = b;
     }
     if let Some(m) = v.get("accelPedMode").and_then(Value::as_str).and_then(crate::dashboard::AccelMode::from_key) {
         s.accel_mode = m;
@@ -908,6 +932,40 @@ fn order_json(order: &[Camera; 6]) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pulse_floats_even_when_compact_was_pinned() {
+        let mut s = Settings::default();
+        apply(&mut s, &serde_json::json!({"dashboardLayout": "pulse", "compactDashboardFixed": true}));
+        assert_eq!(to_json(&s)["pulseDashboardFixed"], false);
+        assert!(!s.dashboard_fixed());
+        s.set_dashboard_fixed(true);
+        s.dashboard_layout = DashboardLayout::Compact;
+        assert!(s.dashboard_fixed());
+        s.set_dashboard_fixed(false);
+        let mut reopened = Settings::default();
+        apply(&mut reopened, &to_json(&s));
+        assert!(!reopened.dashboard_fixed());
+        reopened.dashboard_layout = DashboardLayout::Pulse;
+        assert!(reopened.dashboard_fixed());
+        reopened.dashboard_layout = DashboardLayout::Default;
+        assert!(!reopened.dashboard_fixed());
+    }
+
+    #[test]
+    fn pulse_dashboard_choices_are_independent() {
+        for (player, export) in [
+            ("pulse", "compact"), ("default", "pulse"), ("compact", "pulse"), ("pulse", "pulse"),
+        ] {
+            let mut settings = Settings::default();
+            apply(&mut settings, &serde_json::json!({
+                "dashboardLayout": player, "exportDashboardStyle": export,
+            }));
+            let saved = to_json(&settings);
+            assert_eq!(saved["dashboardLayout"], player);
+            assert_eq!(saved["exportDashboardStyle"], export);
+        }
+    }
 
     #[test]
     fn export_choices_round_trip() {

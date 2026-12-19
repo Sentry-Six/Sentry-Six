@@ -421,6 +421,7 @@ pub fn update_check(prerelease: bool, as_version: Option<&str>, download: bool) 
 pub fn export_check(dir: &std::path::Path, quality: Option<&str>, speed: Option<f64>, out: Option<&std::path::Path>) {
     use crate::export::job;
     let dashboard = std::env::var_os("SENTRY_EXPORT_DASHBOARD").is_some();
+    let metric = std::env::var("SENTRY_EXPORT_METRIC").is_ok_and(|v| v == "1");
     let run = || -> anyhow::Result<()> {
         let collections = library::scan(dir)?;
         let Some(c) = collections.first() else { anyhow::bail!("no clips found in {}", dir.display()) };
@@ -455,7 +456,7 @@ pub fn export_check(dir: &std::path::Path, quality: Option<&str>, speed: Option<
                 style: crate::export::overlay::DashStyle::from_key(&std::env::var("SENTRY_EXPORT_DASHBOARD").unwrap_or_default()).unwrap_or(crate::export::overlay::DashStyle::Compact),
                 corner: std::env::var("SENTRY_EXPORT_DASH_CORNER").ok().and_then(|c| crate::export::overlay::Corner::from_key(&c)).unwrap_or(crate::export::overlay::Corner::BottomCenter),
                 share: crate::export::overlay::DashSize::Medium.share(),
-                metric: false,
+                metric,
                 h24: false,
                 date_format: crate::settings::DateFormat::Ymd,
                 accel: crate::dashboard::AccelMode::IconBar,
@@ -486,7 +487,7 @@ pub fn export_check(dir: &std::path::Path, quality: Option<&str>, speed: Option<
             self_driving: std::env::var("SENTRY_EXPORT_SELF_DRIVING").ok().map(|v| crate::export::fsd::SelfDriving {
                 hud: v != "path",
                 hud_scale: std::env::var("SENTRY_EXPORT_SPEED_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
-                metric: false,
+                metric,
                 horizon: std::env::var("SENTRY_EXPORT_HORIZON").ok().and_then(|v| v.parse().ok()),
                 center: std::env::var("SENTRY_EXPORT_CENTER").ok().and_then(|v| v.parse().ok()),
                 fov: std::env::var("SENTRY_EXPORT_FOV").ok().and_then(|v| v.parse().ok()),

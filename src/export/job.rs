@@ -9,6 +9,7 @@ use super::compose::{Compositor, Placement};
 use super::encode::{EncodeSettings, FrameSink};
 use super::mp4_writer::Mp4Writer;
 use super::source::Source;
+use super::overlay::DashStyle;
 use crate::library::{Camera, Segment};
 use crate::export::encode::Format;
 use anyhow::{bail, Result};
@@ -710,8 +711,8 @@ fn encode_all(
         let rear = on(Camera::Back).map(|(x, y, size, footage)| OnCamera { lens: view.rear_lens(footage, mirror), x, y, size });
         (front.is_some() || rear.is_some()).then_some(SelfDrivingAt { view, front, rear })
     });
-    let compact = dashboard.is_some_and(|d| d.style == super::overlay::DashStyle::Compact);
-    if capture.is_none() && (compact || self_driving.is_some()) {
+    let overlay = dashboard.is_some_and(|d| d.style != DashStyle::TeslaMobile);
+    if capture.is_none() && (overlay || self_driving.is_some()) {
         let mut probe = super::source::Telemetry::new();
         let mut seen = std::collections::HashSet::new();
         let mut points: Vec<(usize, f64)> = plan.frames.iter().copied().filter(|(s, _)| seen.insert(*s)).collect();
@@ -719,7 +720,7 @@ fn encode_all(
         if !points.into_iter().any(|(s, t)| probe.at(&req.segments, s, t).is_some()) {
             log::warn!("export: no telemetry in this range; exporting without the dashboard and the Self-Driving view");
             warnings.push("ui.notifications.noTelemetryData");
-            if compact {
+            if overlay {
                 dashboard = None;
             }
             self_driving = None;
@@ -795,7 +796,8 @@ fn encode_all(
     // first few KB each frame: round trips on a network share), and with
     // the Self-Driving view the path from the car at each frame.
     let telemetry = (dashboard.is_some() || req.minimap.is_some() || self_driving.is_some()).then(|| {
-        let (tx, rx) = mpsc::sync_channel::<(Option<crate::sei::SeiMetadata>, Option<super::fsd::Ahead>)>(256);
+        let (tx, rx) = mpsc::sync_channel(256);
+        let pulse_range = dashboard.filter(|d| d.style == DashStyle::Pulse).map(|_| (req.start, req.end));
         let (frames, segments, cancel) = (frames.clone(), segments.clone(), cancel.clone());
         // How near the road is at the bottom of the front camera's picture
         // (without it, only the path in Reverse is drawn).
@@ -803,9 +805,19 @@ fn encode_all(
         let _ = std::thread::Builder::new().name("export-telemetry".into()).spawn(move || {
             let mut reader = super::source::Telemetry::new();
             for &(segment, t) in frames.iter() {
-                let m = reader.at(&segments, segment, t);
+                let (m, trace) = if pulse_range.is_some() {
+                    match reader.frame(&segments, segment, t) {
+                        Some((secs, m)) => {
+                            let trace = super::fsd::pulse_trace(&segments, Position { segment, secs }, pulse_range, true);
+                            (Some(m), trace.readings)
+                        }
+                        None => (None, Vec::new()),
+                    }
+                } else {
+                    (reader.at(&segments, segment, t), Vec::new())
+                };
                 let ahead = near.filter(|_| m.is_some()).and_then(|near| super::fsd::ahead_at(&segments, segment, t, near));
-                if cancel.load(Ordering::Relaxed) || tx.send((m, ahead)).is_err() {
+                if cancel.load(Ordering::Relaxed) || tx.send((m, ahead, trace)).is_err() {
                     return;
                 }
             }
@@ -894,9 +906,9 @@ fn encode_all(
                 stamp = Some((wall, compositor.overlay(&picture, old)));
             }
         }
-        let (m, ahead) = match telemetry.as_ref() {
+        let (m, ahead, trace) = match telemetry.as_ref() {
             Some(rx) => rx.recv().map_err(|_| anyhow!("the telemetry reader stopped"))?,
-            None => (None, None),
+            None => (None, None, Vec::new()),
         };
         let car = m.as_ref().and_then(crate::map::car);
         // The blinkers flash from when they come on.
@@ -945,15 +957,17 @@ fn encode_all(
                 // The compact style shows the date with the time (Tesla Mobile has a
                 // date bar of its own).
                 let time = match d.style {
-                    super::overlay::DashStyle::Compact => crate::dashboard::date_and_time(wall, d.h24, d.date_format),
-                    _ => crate::dashboard::time_of_day(wall.rem_euclid(86400), d.h24),
+                    DashStyle::Compact => crate::dashboard::date_and_time(wall, d.h24, d.date_format),
+                    DashStyle::TeslaMobile => crate::dashboard::time_of_day(wall.rem_euclid(86400), d.h24),
+                    DashStyle::Pulse => String::new(),
                 };
                 let state = super::overlay::DashState { telemetry: m.clone(), time, steering: angle, blink_ms };
-                let signature = state.signature(d.metric);
-                if dash.as_ref().map(|(s, _)| s) != Some(&signature) {
+                // The Pulse trace moves even at constant speed and steering.
+                let signature = if d.style == DashStyle::Pulse { String::new() } else { state.signature(d.metric) };
+                if d.style == DashStyle::Pulse || dash.as_ref().map(|(s, _)| s) != Some(&signature) {
                     let picture = match (d.style, layout.dashboard) {
                         (super::overlay::DashStyle::TeslaMobile, Some(r)) => super::tesla_mobile::paint_data(p, r.w as u32, r.h as u32, &state, d.metric, !d.bar_on_top(), (d.sizes.text, d.sizes.text)),
-                        _ => d.paint(p, &state, layout.grid.0),
+                        _ => d.paint(p, &state, layout.grid.0, trace),
                     };
                     if capture.is_some() {
                         dash_picture = Some(picture.clone());

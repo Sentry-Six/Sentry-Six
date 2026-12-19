@@ -4,7 +4,7 @@
 //! elsewhere; changes apply at once and are saved.
 
 use crate::i18n::{self, t};
-use crate::dashboard::AccelMode;
+use crate::dashboard::{AccelMode, Layout as DashboardLayout};
 use crate::settings::{DateFormat, Settings};
 use crate::shortcuts::{self, Action, Shortcuts};
 use crate::theme;
@@ -68,7 +68,7 @@ pub enum Change {
     DashboardEnabled(bool),
     MapEnabled(bool),
     ShowFsdEvents(bool),
-    CompactFixed(bool),
+    DashboardFixed(bool),
     SavedGlow(bool),
     /// Opens a select's macOS menu.
     Open(Menu),
@@ -170,7 +170,10 @@ pub fn choices(s: &Settings, menu: Menu) -> (Vec<String>, Option<usize>) {
             DateFormat::ALL.iter().map(|f| t(f.label_key()).to_string()).collect(),
             DateFormat::ALL.iter().position(|f| *f == s.date_format),
         ),
-        Menu::DashboardStyle => (words(&["ui.settings.default", "ui.export.compact"]), Some(s.dashboard_compact as usize)),
+        Menu::DashboardStyle => (
+            DashboardLayout::ALL.iter().map(|d| d.label().to_string()).collect(),
+            DashboardLayout::ALL.iter().position(|d| *d == s.dashboard_layout),
+        ),
         Menu::Accel => (
             AccelMode::ALL.iter().map(|m| m.label().to_string()).collect(),
             AccelMode::ALL.iter().position(|m| *m == s.accel_mode),
@@ -525,12 +528,12 @@ fn rows<'a>(s: &'a Settings, ui: &'a Ui, keys: &'a Shortcuts) -> Vec<Row<'a>> {
             small_button(t("ui.settings.reset"), Change::ResetCameraOrder),
         ),
     ];
-    // Fixed to Front Camera: only for the compact style (after its row).
-    if s.dashboard_compact && !s.dock_playback_panels {
+    // Either overlay can be pinned to the front camera when undocked.
+    if s.dashboard_layout != DashboardLayout::Default && !s.dock_playback_panels {
         // After the dashboard style.
         list.insert(
             9,
-            setting(Playback, Some(Subtab::Dashboard), t("ui.settings.fixedToFrontCamera"), None, toggle(s.compact_fixed, Change::CompactFixed)),
+            setting(Playback, Some(Subtab::Dashboard), t("ui.settings.fixedToFrontCamera"), None, toggle(s.dashboard_fixed(), Change::DashboardFixed)),
         );
     }
     // Keyboard Shortcuts, in the order earlier versions used (Skip Duration

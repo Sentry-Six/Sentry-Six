@@ -659,7 +659,7 @@ impl App {
             corner: match e.dash_style {
                 DashStyle::TeslaMobile if e.bar_top => Corner::TopCenter,
                 DashStyle::TeslaMobile => Corner::BottomCenter,
-                DashStyle::Compact => e.dash_corner,
+                DashStyle::Compact | DashStyle::Pulse => e.dash_corner,
             },
             share: e.dash_share,
             metric: self.settings.metric,
@@ -667,7 +667,7 @@ impl App {
             date_format: self.settings.date_format,
             accel: self.settings.accel_mode,
             glass: self.settings.glass_blur,
-            free: e.dash_free.filter(|_| e.dash_style == DashStyle::Compact),
+            free: e.dash_free.filter(|_| e.dash_style != DashStyle::TeslaMobile),
             data_bar: e.data_bar.filter(|_| e.dash_style == DashStyle::TeslaMobile),
             date_bar: e.date_bar.filter(|_| e.dash_style == DashStyle::TeslaMobile),
             sizes: e.dash_sizes,
@@ -1649,7 +1649,7 @@ impl App {
             out.push(Movable { what: Dragged::Timestamp, rect: local(r), snaps, corner: ts.free.is_none().then_some(ts.corner), unit: Timestamp::WIDTH, shares: (lo, hi) });
         }
         if let (Some(d), Some(r)) = (self.export_dashboard(), l.dashboard) {
-            if d.style == DashStyle::Compact {
+            if d.style != DashStyle::TeslaMobile {
                 let snaps = Corner::ALL
                     .iter()
                     .map(|c| {
@@ -1658,7 +1658,7 @@ impl App {
                     })
                     .collect();
                 let (lo, hi) = Dashboard::SHARES;
-                let unit = Dashboard::UNIT as f32;
+                let unit = d.unit(l.grid.0) as f32;
                 out.push(Movable {
                     what: Dragged::Dashboard,
                     rect: local(r),
@@ -1911,6 +1911,9 @@ impl App {
         // The time.
         if let (Some(ts), Some(t), Some(item)) = (self.export_timestamp(), wall, find(Dragged::Timestamp)) {
             layers = place(layers, of(item), ts.label(t, scale));
+        }
+        if let (Some(d), Some(item)) = (dashboard.filter(|d| d.style == DashStyle::Pulse), find(Dragged::Dashboard)) {
+            layers = place(layers, of(item), self.pulse_view(d.sizes.text, self.export_range()));
         }
         // The compact dashboard, as the export draws it at this size.
         if let (Some(d), Some(item)) = (dashboard.filter(|d| d.style == DashStyle::Compact), find(Dragged::Dashboard)) {
@@ -3136,6 +3139,12 @@ mod tests {
             if std::env::var_os("SENTRY_DIALOG_CAMS").is_some() {
                 app.export.cam_free = vec![(super::Camera::Front, (0.36, 0.38, 0.30))];
             }
+            let pulse = std::env::var("SENTRY_DIALOG_PULSE").ok();
+            if pulse.is_some() {
+                let style = super::DashStyle::ALL.iter().position(|d| *d == super::DashStyle::Pulse).unwrap();
+                let _ = app.export_step(super::ExportMsg::DashStyle(style));
+                assert_eq!(app.export_dashboard().unwrap().style, super::DashStyle::Pulse);
+            }
             if std::env::var_os("SENTRY_DIALOG_TESLA").is_some() {
                 app.export.dash_style = crate::export::overlay::DashStyle::TeslaMobile;
             }
@@ -3145,12 +3154,15 @@ mod tests {
             if self_driving.is_some() {
                 app.export.self_driving = true;
                 app.export.dashboard = false;
+            }
+            if self_driving.is_some() || pulse.is_some() {
                 // The footage's own size, as the dialog reads it: the
                 // path is laid through the camera it is from.
                 let front = app.player.segments().iter().find_map(|s| s.files.get(&super::Camera::Front)).and_then(|p| std::fs::File::open(p).ok()).and_then(|f| crate::mp4::read_video_track(&f).ok());
                 app.export.front_size = front.map(|t| (t.width, t.height));
             }
-            let secs = self_driving.and_then(|s| s.parse().ok()).unwrap_or(10.0);
+            let secs = self_driving.or(pulse).and_then(|s| s.parse().ok()).unwrap_or(10.0);
+            app.export.at = Some(secs);
             let (start, end) = app.export_range().unwrap();
             let request = app.export_request(start, end, std::path::PathBuf::new()).unwrap();
             let p = crate::export::job::preview(&request, super::Position { segment: 0, secs }, super::PREVIEW_WIDTH, true).unwrap();
@@ -3164,6 +3176,8 @@ mod tests {
                 let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
                 while std::time::Instant::now() < until {
                     app.player.tick();
+                    app.animate_dashboard();
+                    let _ = app.export_tick();
                     let _ = app.export_dialog();
                     std::thread::sleep(std::time::Duration::from_millis(8));
                 }
@@ -3176,8 +3190,8 @@ mod tests {
             app.export.set_self_driving(true);
         }
         app.export.sd_advanced = std::env::var_os("SENTRY_DIALOG_ADVANCED").is_some();
-        // SENTRY_DIALOG_PLAYING: the editor playing (live overlays; the
-        // video itself is a shader, which this painter leaves out).
+        // SENTRY_DIALOG_PLAYING: the editor playing. With Pulse, use
+        // the GPU renderer so this also exercises the live video shader.
         if std::env::var_os("SENTRY_DIALOG_PLAYING").is_some() {
             app.export.playing = true;
         }
@@ -3207,7 +3221,8 @@ mod tests {
             app.export.dragging = true;
             app.export.dash_free = Some((0.05, 0.08));
         }
-        let mut painter = crate::export::overlay::Painter::new().unwrap();
+        let gpu = app.export.playing && app.export.dash_style == super::DashStyle::Pulse;
+        let mut painter = crate::export::overlay::Painter::with_backend(if gpu { "wgpu" } else { "tiny-skia" }).unwrap();
         let pic = painter.paint_scaled(app.export_dialog(), iced::Size::new(w * 2, h * 2), 2.0);
         ::image::RgbaImage::from_raw(pic.width, pic.height, pic.rgba).unwrap().save(out).unwrap();
         let _ = std::fs::remove_dir_all(&home);
@@ -3320,6 +3335,9 @@ mod tests {
         app.player.load(crate::library::load_segments(&collections[0]).unwrap(), 0.0);
         app.export.open = true;
         app.export.dashboard = true;
+        if std::env::var_os("SENTRY_DIALOG_PULSE").is_some() {
+            app.export.dash_style = super::DashStyle::Pulse;
+        }
         const SHOWN: f32 = 720.0;
         let shown = SHOWN;
         fn view(a: &crate::App) -> iced::Element<'_, crate::Message> {
@@ -3367,7 +3385,10 @@ mod tests {
         painter.run(&mut app, view, update, iced::Size::new(shown, 400.0), &steps);
         let c = dash(&app);
         eprintln!("centred: {:?}", c);
-        assert!((c.x + c.width / 2.0 - v.w / 2.0).abs() < 1.0 && (c.y + c.height / 2.0 - v.h / 2.0).abs() < 1.0);
+        // The camera grid and its 16:9 canvas can differ by half a pixel.
+        let centred = |pos: f32, canvas: f32, grid: f32| (pos - canvas).abs() <= 0.5 || (pos - grid).abs() <= 0.5;
+        assert!(centred(c.x + c.width / 2.0, v.w / 2.0, o.0 + w as f32 / 2.0));
+        assert!(centred(c.y + c.height / 2.0, v.h / 2.0, o.1 + h as f32 / 2.0));
         // Dropped next to the top-left place: snapped there.
         let r = dash(&app);
         let target = iced::Point::new((o.0 + 40.0) * scale + 2.0, (o.1 + 40.0) * scale + 2.0);
@@ -3377,18 +3398,20 @@ mod tests {
         eprintln!("corner: {:?}, free: {:?}", app.export.dash_corner, app.export.dash_free);
         assert_eq!(app.export.dash_corner, crate::export::overlay::Corner::TopLeft);
         assert!(app.export.dash_free.is_none());
-        // Its bottom-right handle dragged 30 preview pixels right: wider,
-        // still in the top-left place.
+        // Drag along the diagonal. Pulse is tall enough that dragging
+        // horizontally alone can snap its bottom to the camera's centre.
         let r = dash(&app);
         let handle = ((r.x + r.width) * scale, (r.y + r.height) * scale);
         let before = app.export.dash_share;
-        let steps = vec![at(handle.0, handle.1), iced::Event::Mouse(M::ButtonPressed(Button::Left)), at(handle.0 + 15.0, handle.1), at(handle.0 + 30.0, handle.1), iced::Event::Mouse(M::ButtonReleased(Button::Left))];
+        let dx = if app.export.dash_style == super::DashStyle::Pulse { 45.0 } else { 30.0 };
+        let dy = dx * r.height / r.width;
+        let steps = vec![at(handle.0, handle.1), iced::Event::Mouse(M::ButtonPressed(Button::Left)), at(handle.0 + dx / 2.0, handle.1 + dy / 2.0), at(handle.0 + dx, handle.1 + dy), iced::Event::Mouse(M::ButtonReleased(Button::Left))];
         painter.run(&mut app, view, update, iced::Size::new(shown, 400.0), &steps);
         let after = dash(&app);
         eprintln!("resized: {before} -> {}, {r:?} -> {after:?}", app.export.dash_share);
         assert_eq!(app.export.dash_corner, crate::export::overlay::Corner::TopLeft);
         assert!(app.export.dash_free.is_none());
-        assert!((after.width - (r.width + 30.0 / scale)).abs() < 3.0, "{after:?}");
+        assert!((after.width - (r.width + dx / scale)).abs() < 3.0, "{after:?}");
         assert!((after.x - r.x).abs() < 1.0 && (after.y - r.y).abs() < 1.0);
         // Its top-left handle dragged in: smaller, placed where it ended.
         let r = after;
@@ -3412,12 +3435,14 @@ mod tests {
         assert!(small.width < home_rect.width - 100.0);
         assert!((small.x + small.width - (home_rect.x + home_rect.width)).abs() < 3.0 && (small.y + small.height - (home_rect.y + home_rect.height)).abs() < 3.0);
         let grip = ((small.x + small.width / 2.0) * scale, (small.y + small.height / 2.0) * scale);
-        let steps = vec![at(grip.0, grip.1), iced::Event::Mouse(M::ButtonPressed(Button::Left)), at(grip.0 - 25.0, grip.1 + 20.0), iced::Event::Mouse(M::ButtonReleased(Button::Left))];
+        // A single front camera is flush with the bottom of the canvas.
+        let dy = if small.y + small.height + 20.0 / scale > v.h { -20.0 } else { 20.0 };
+        let steps = vec![at(grip.0, grip.1), iced::Event::Mouse(M::ButtonPressed(Button::Left)), at(grip.0 - 25.0, grip.1 + dy), iced::Event::Mouse(M::ButtonReleased(Button::Left))];
         painter.run(&mut app, view, update, iced::Size::new(shown, 400.0), &steps);
         let moved = cam(&app);
         eprintln!("moved front: {moved:?}");
         assert!((moved.width - small.width).abs() < 2.0);
-        assert!(moved.x < small.x - 60.0 && moved.y > small.y + 40.0);
+        assert!(moved.x < small.x - 60.0 && (moved.y - small.y) * dy.signum() > 40.0);
         // Its tile is drawn last, at that place.
         let tiles = app.export_tiles();
         assert_eq!(tiles.last().map(|t| t.camera), Some(super::Camera::Front));

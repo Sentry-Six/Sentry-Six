@@ -26,7 +26,9 @@
 //! usual values measured from a Model 3's footage (HW3): the lines of a
 //! parking space it backed into came out straight and parallel on the road.
 
+use super::job::Position;
 use super::overlay::{Painter, Picture};
+use crate::dashboard::pulse;
 use crate::library::{Camera, Segment};
 use crate::sei::SeiMetadata;
 use iced::widget::canvas::{self, Frame, Path, Text};
@@ -229,6 +231,9 @@ struct Sample {
     curve: f64,
     /// In Reverse.
     back: bool,
+    /// Pulse uses the same per-clip SEI pass as the path.
+    g: f32,
+    fsd: bool,
 }
 
 /// A clip's telemetry along it, as the path needs it.
@@ -365,6 +370,7 @@ impl Series {
                 }
             }
         }
+        let g = pulse::smooth_g(raw);
         let samples = (0..n)
             .map(|i| {
                 // The wheel's curve times how the heading's has compared
@@ -389,7 +395,11 @@ impl Series {
                 let word = 2.0 * all / frames + 1e-12;
                 let geared = ((both + word) / (wheel + word)).clamp(0.4, 2.5);
                 // No sharper than a car can turn.
-                Sample { t: raw[i].0, speed: speed(i), curve: (by_wheel[i] * geared).clamp(-0.25, 0.25), back: back(i) }
+                Sample {
+                    t: raw[i].0, speed: speed(i), curve: (by_wheel[i] * geared).clamp(-0.25, 0.25), back: back(i),
+                    g: g[i],
+                    fsd: raw[i].1.autopilot_state == 1,
+                }
             })
             .collect();
         Series { samples }
@@ -410,7 +420,7 @@ impl Series {
         let a = self.samples[i - 1];
         let x = if b.t > a.t { (t - a.t) / (b.t - a.t) } else { 0.0 };
         let mix = |p: f64, q: f64| p + (q - p) * x;
-        Some(Sample { t, speed: mix(a.speed, b.speed), curve: mix(a.curve, b.curve), back: if x < 0.5 { a.back } else { b.back } })
+        Some(Sample { t, speed: mix(a.speed, b.speed), curve: mix(a.curve, b.curve), ..if x < 0.5 { a } else { *b } })
     }
 }
 
@@ -598,6 +608,55 @@ fn ahead(clip: &Series, next: Option<&Series>, t: f64, near: f64) -> Option<Ahea
 /// Minute `segment`'s front clip.
 fn front(segments: &[Segment], segment: usize) -> Option<&std::path::Path> {
     segments.get(segment).and_then(|s| s.files.get(&Camera::Front)).map(PathBuf::as_path)
+}
+
+/// The graph around the shown frame. Use the recording timestamps so a
+/// seek or a change of speed needs no playback history. The player only
+/// schedules reads, keeping already loaded parts of the graph visible.
+/// The export telemetry thread waits and respects the selected range.
+pub fn pulse_trace(segments: &[Segment], at: Position, range: Option<(Position, Position)>, wait: bool) -> pulse::Trace {
+    let Position { segment, secs: t } = at;
+    let Some(current) = segments.get(segment) else { return pulse::Trace::default() };
+    let mut trace = pulse::Trace { readings: Vec::with_capacity(192), pending: false };
+    // The previous clip can only contribute at the very start of this one.
+    let first = if t < pulse::HISTORY { segment.saturating_sub(1) } else { segment };
+    for (i, clip) in segments.iter().enumerate().skip(first).take(segment + 2 - first) {
+        let offset = (clip.start - current.start) as f64 - t;
+        if offset > pulse::FUTURE || (i < segment && offset < -65.0) {
+            continue;
+        }
+        if range.is_some_and(|(a, b)| i < a.segment || i > b.segment) {
+            continue;
+        }
+        let Some(path) = clip.files.get(&Camera::Front).or_else(|| clip.files.values().next()) else { continue };
+        let data = if wait {
+            series(path)
+        } else if let Some(data) = series_soon(path) {
+            data
+        } else {
+            trace.pending = true;
+            continue;
+        };
+        // Filenames have whole-second precision. Stop at the next clip's
+        // start if the end of this one overlaps it.
+        let mut until = segments.get(i + 1).map_or(f64::INFINITY, |next| (next.start - clip.start) as f64);
+        let mut from = -pulse::HISTORY - offset;
+        if let Some((a, b)) = range {
+            if i == a.segment { from = from.max(a.secs); }
+            if i == b.segment { until = until.min(b.secs); }
+        }
+        let start = data.samples.partition_point(|s| s.t < from);
+        for sample in &data.samples[start..] {
+            let dt = sample.t + offset;
+            if dt > pulse::FUTURE || sample.t >= until {
+                break;
+            }
+            if sample.g.is_finite() {
+                trace.readings.push(pulse::Reading { t: dt as f32, g: sample.g, fsd: sample.fsd });
+            }
+        }
+    }
+    trace
 }
 
 /// The path ahead `t` seconds into minute `segment` (see `ahead`), reading
@@ -1061,6 +1120,60 @@ mod tests {
             })
             .collect();
         Series::from_telemetry(&raw)
+    }
+
+    #[test]
+    fn pulse_steady_readout_rejects_a_bump_but_tracks_braking_and_release() {
+        let raw: Vec<_> = (0..90).map(|i| {
+            let g = match i {
+                20 => -0.38, // one bad reading while gently accelerating
+                0..40 if i % 2 == 0 => 0.023,
+                0..40 => 0.027,
+                40..60 => -0.21,
+                60..75 => 0.09,
+                _ if i % 2 == 0 => -0.006,
+                _ => 0.008,
+            };
+            (i as f64 / 18.0, SeiMetadata {
+                linear_acceleration_mps2_y: -g * 9.81,
+                brake_applied: (40..55).contains(&i),
+                ..Default::default()
+            })
+        }).collect();
+        let s = Series::from_telemetry(&raw).samples;
+        let gentle = s[5].g;
+        assert!((0.02..=0.03).contains(&gentle));
+        assert!(s[5..36].iter().all(|p| p.g == gentle));
+        assert!(s[42..58].iter().all(|p| (p.g + 0.21).abs() < 0.01));
+        assert!(s[62..73].iter().all(|p| (p.g - 0.09).abs() < 0.01));
+        assert!(s[79..].iter().all(|p| p.g == 0.0));
+    }
+
+    #[test]
+    fn pulse_follows_recording_time_across_clips_and_seeks() {
+        let segments: Vec<Segment> = [0, 60, 900].into_iter().map(|start| {
+            let path = PathBuf::from(format!("pulse-test-{start}"));
+            let raw: Vec<_> = (0..600).map(|i| (i as f64 / 10.0, SeiMetadata {
+                linear_acceleration_mps2_y: if start == 0 { 4.905 } else { -2.4525 },
+                autopilot_state: if start == 0 { 1 } else { 2 },
+                ..Default::default()
+            })).collect();
+            keep(&path, Arc::new(Series::from_telemetry(&raw)));
+            Segment { start, files: [(Camera::Front, path)].into() }
+        }).collect();
+        let trace = |segment, secs| pulse_trace(&segments, Position { segment, secs }, None, true).readings;
+        let a = trace(0, 59.8);
+        assert!(a.iter().any(|p| p.t < 0.0 && p.g == -0.5 && p.fsd));
+        assert!(a.iter().any(|p| p.t > 0.3 && p.g == 0.25 && !p.fsd));
+        assert!(a.iter().all(|p| (-0.901..=9.101).contains(&p.t)));
+        assert!(trace(1, 0.1).iter().any(|p| p.t < 0.0 && p.g == -0.5));
+        assert!(trace(1, 59.8).iter().all(|p| p.t < 0.2));
+        assert_eq!(trace(0, 59.8), a);
+        let at = Position { segment: 0, secs: 59.8 };
+        let end = Position { segment: 0, secs: 59.9 };
+        let cut = pulse_trace(&segments, at, Some((at, end)), true);
+        assert_eq!(cut.readings.len(), 1);
+        assert_eq!(cut.readings[0].t, 0.0);
     }
 
     fn end(a: &Ahead) -> (f32, f32) {
