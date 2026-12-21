@@ -48,10 +48,9 @@ Not affiliated with Tesla, Inc. Unrelated to the Sentry (sentry.io) error-monito
   - Front, back, B-pillars (HW4/AI4 and newer) and repeaters, in perfect sync.
   - Speeds from 0.5x to 4x, frame-accurate seeking, and skip and fast-forward keys.
   - Focus on one camera, zoom into it, and rearrange or mirror cameras.
-  - Hardware video decoding for H.264 and H.265:
-    - VideoToolbox on macOS;
-    - Media Foundation on Windows;
-    - VA-API or NVDEC on Linux, through GStreamer.
+  - Studio plays H.264, HEVC (H.265) and AV1 MP4 clips using VideoToolbox on macOS, Media Foundation on Windows and GStreamer on Linux.
+  - For HEVC and AV1, Studio includes software decoders that work offline. If a system decoder is unavailable, Studio switches automatically. The built-in decoders support 4:2:0 video. Playing several high-resolution cameras on the CPU can be slower.
+  - On Windows, if the system decoder is missing, Studio also tries to install the matching Microsoft Store extension through WinGet in the background. Playback can continue during setup. If Windows requires approval, pause the video to open **Microsoft Store** from the camera. Studio checks again for two minutes. You can keep using software playback without buying an extension.
 - **SEI telemetry**
   - Speed, gear, Autopilot and Self-Driving state, pedals, steering, blinkers and G-force.
   - Default, Compact and Pulse dashboards in **Settings → Playback & Overlays → Dashboard**. Pulse floats by default. Drag it across the cameras or enable **Fixed to Front Camera** to pin it at the bottom of the front view. Compact and Pulse remember their pin settings separately.
@@ -89,7 +88,7 @@ Download the build for your system from [Releases](https://github.com/Sentry-Six
 - **Windows 10 or 11, 64-bit:** `SentryStudioSetup<version>.exe`, the installer. It installs for your user only, so it doesn't need administrator rights. For a portable copy, unzip the .zip and run `sentry-studio.exe`.
 - **Linux, x86_64 (`amd64` / `x64`) or ARM (`arm64`):**
   - **Debian, Ubuntu, Mint, Raspberry Pi OS:** the .deb for your architecture. Install it with `sudo apt install ./<file>.deb`, which also installs GStreamer for video.
-  - **Other distributions:** the .tar.gz for your architecture. Unzip it and run `./sentry-studio`. Its READ-ME lists the GStreamer packages to install.
+  - **Other distributions:** the .tar.gz for your architecture. Unzip it and run `./sentry-studio`. Its READ-ME lists the GStreamer packages for H.264, accelerated playback and export.
 
 ## Usage
 
@@ -104,7 +103,7 @@ Notes:
 
 ## Privacy
 
-Your dashcam footage stays on your computer. The [Privacy Policy](https://sentry-six.com/privacy) explains what the app sends (map tiles, place names, update checks, and clip sharing, AI support and diagnostics only when you use them), and the app shows a summary when you first open it.
+Your dashcam footage stays on your computer. Windows codec setup requests a Microsoft Store product by ID. It sends no footage, file paths or telemetry from your car. The [Privacy Policy](https://sentry-six.com/privacy) explains what the app sends (map tiles, place names, update checks, and clip sharing, AI support and diagnostics only when you use them), and the app shows a summary when you first open it.
 
 📄 **[Privacy Policy](https://sentry-six.com/privacy)** · **[Terms of Service](https://sentry-six.com/terms)** · **[Code signing policy](https://sentry-six.com/code-signing)**
 

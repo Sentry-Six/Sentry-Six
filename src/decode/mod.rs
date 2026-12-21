@@ -2,30 +2,36 @@
 //! macOS, Media Foundation on Windows, GStreamer on Linux (VA-API, NVDEC
 //! or software, whichever the machine has).
 //!
-//! A `Decoder` turns one coded H.264 or H.265 frame (length-prefixed NAL
-//! units, as stored in MP4) into a `Frame`: an NV12 picture (a full-size Y plane and
+//! A `Decoder` turns one coded MP4 sample (H.264, H.265 or AV1) into
+//! a `Frame`: an NV12 picture (a full-size Y plane and
 //! a half-size interleaved CbCr plane) the renderer uploads to the GPU.
+
+mod software;
+mod playback;
+pub use playback::{Decoder, Frame};
 
 #[cfg(target_os = "macos")]
 mod videotoolbox;
 #[cfg(target_os = "macos")]
-pub use videotoolbox::{Decoder, Frame};
+use videotoolbox as native;
 
 #[cfg(target_os = "windows")]
 mod media_foundation;
 #[cfg(target_os = "windows")]
-pub use media_foundation::{Decoder, Frame};
+pub use media_foundation::extension_available;
+#[cfg(windows)]
+use media_foundation as native;
 
 // Built on every Unix so macOS can test it (--gst-check); Linux plays with it.
 #[cfg(unix)]
 pub mod gstreamer;
 #[cfg(target_os = "linux")]
-pub use gstreamer::{Decoder, Frame};
+use gstreamer as native;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod unsupported;
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-pub use unsupported::{Decoder, Frame};
+use unsupported as native;
 
 /// One plane of a decoded picture, borrowed while the frame is locked.
 pub struct Plane<'a> {
@@ -50,12 +56,22 @@ pub(crate) fn parameter_sets(track: &crate::mp4::VideoTrack) -> Vec<u8> {
     out
 }
 
+/// AV1 samples already contain temporal units. Only AVC and HEVC use NALs.
+pub(crate) fn sample_bytes<'a>(data: &'a [u8], length: usize, codec: crate::mp4::Codec, sets: &[u8]) -> anyhow::Result<std::borrow::Cow<'a, [u8]>> {
+    if codec == crate::mp4::Codec::Av1 {
+        Ok(std::borrow::Cow::Borrowed(data))
+    } else {
+        annex_b(data, length, codec, sets).map(std::borrow::Cow::Owned)
+    }
+}
+
 /// A sample as Annex B: start codes instead of length prefixes, with the
 /// parameter sets in front of a keyframe (so a seek to any keyframe
 /// decodes on its own). For decoders that want a byte stream.
 pub(crate) fn annex_b(data: &[u8], nal_length_size: usize, codec: crate::mp4::Codec, parameter_sets: &[u8]) -> anyhow::Result<Vec<u8>> {
     use anyhow::Context;
     let n = nal_length_size;
+    anyhow::ensure!((1..=4).contains(&n), "invalid NAL length size");
     let mut body = Vec::with_capacity(data.len() + 16);
     let mut keyframe = false;
     let mut pos = 0;
@@ -68,6 +84,7 @@ pub(crate) fn annex_b(data: &[u8], nal_length_size: usize, codec: crate::mp4::Co
             keyframe |= match codec {
                 crate::mp4::Codec::H264 => data[pos] & 0x1f == 5,
                 crate::mp4::Codec::H265 => (16..=21).contains(&((data[pos] >> 1) & 0x3f)),
+                crate::mp4::Codec::Av1 => anyhow::bail!("AV1 does not use NAL units"),
             };
         }
         body.extend_from_slice(&[0, 0, 0, 1]);

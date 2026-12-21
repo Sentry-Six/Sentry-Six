@@ -21,9 +21,17 @@ pub fn decode_check(path: &std::path::Path) {
         );
         let mut decoder = decode::Decoder::new(&track)?;
         let mut reader = reader::WindowReader::new(file)?;
-        let (mut ok, mut dropped, mut errors) = (0usize, 0usize, 0usize);
+        let (mut ok, mut errors) = (0usize, 0usize);
         let mut out_size = (0, 0);
         let mut checksum = 0u64;
+        let mut count = |f: decode::Frame| {
+            ok += 1;
+            out_size = (f.width(), f.height());
+            if ok % 300 == 1 {
+                // Read a few pixels so a blank picture would show up.
+                checksum += f.with_planes(|y, _| y.data.iter().step_by(4099).map(|&b| b as u64).sum::<u64>()).unwrap_or(0);
+            }
+        };
         let (mut with_telemetry, mut top_speed, mut autopilot_frames) = (0usize, 0f64, 0usize);
         for s in &track.samples {
             let data = reader.read(s.offset, s.size as usize)?;
@@ -35,15 +43,8 @@ pub fn decode_check(path: &std::path::Path) {
                 }
             }
             match decoder.decode(data) {
-                Ok(Some(f)) => {
-                    ok += 1;
-                    out_size = (f.width(), f.height());
-                    if ok % 300 == 1 {
-                        // Read a few pixels so a blank picture would show up.
-                        checksum += f.with_planes(|y, _| y.data.iter().step_by(4099).map(|&b| b as u64).sum::<u64>()).unwrap_or(0);
-                    }
-                }
-                Ok(None) => dropped += 1,
+                Ok(Some(f)) => count(f),
+                Ok(None) => {}
                 Err(e) => {
                     errors += 1;
                     if errors <= 3 {
@@ -52,6 +53,11 @@ pub fn decode_check(path: &std::path::Path) {
                 }
             }
         }
+        // The playback path also drains. A delayed B-frame isn't a drop.
+        for frame in decoder.drain() {
+            count(frame);
+        }
+        let dropped = track.samples.len().saturating_sub(ok + errors);
         println!("  telemetry in {with_telemetry} frames, top speed {top_speed:.0} km/h, Autopilot on in {autopilot_frames} frames");
         println!(
             "  decoded {ok}, dropped {dropped}, errors {errors}; output {}x{}; luma sample sum {checksum}; {} ms total",

@@ -100,7 +100,10 @@ struct TileState {
     /// The worker has decoded the last frame of the clip.
     eof: bool,
     duration: Option<f64>,
-    error: Option<String>,
+    // Keep the underlying error so only a missing decoder can request setup.
+    error: Option<Arc<anyhow::Error>>,
+    #[cfg(windows)]
+    extension: Option<crate::codec_setup::Extension>,
     /// The open clip's format (codec, size, frame rate), for the log.
     format: Option<String>,
 }
@@ -223,7 +226,7 @@ fn worker(rx: &Receiver<Cmd>, shared: &SharedTile) {
     let camera = std::thread::current().name().unwrap_or("decode").trim_start_matches("decode-").to_string();
     let mut clip: Option<OpenClip> = None;
     // Why the current clip couldn't be opened, shown again after a seek.
-    let mut open_error: Option<String> = None;
+    let mut open_error = None;
     // The next minute's clip, being read ahead.
     let mut preloading: Option<(PathBuf, Receiver<anyhow::Result<Preloaded>>)> = None;
     loop {
@@ -279,13 +282,15 @@ fn worker(rx: &Receiver<Cmd>, shared: &SharedTile) {
                         st.format = Some(format);
                         if st.generation == generation {
                             st.duration = Some(c.track.duration + c.offset);
+                            #[cfg(windows)]
+                            { st.extension = c.decoder.missing_extension(); }
                         }
                         clip = Some(c);
                     }
                     Err(e) => {
                         log::warn!("{camera}: {file} could not be opened: {e:#}");
                         let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        open_error = Some(format!("{e:#}"));
+                        open_error = Some(Arc::new(e));
                         if st.generation == generation {
                             st.error = open_error.clone();
                             st.eof = true;
@@ -405,7 +410,7 @@ fn worker(rx: &Receiver<Cmd>, shared: &SharedTile) {
                 log::warn!("{camera}: frame {i} could not be decoded: {e:#}");
                 c.failed = c.failed.max(1);
                 if c.shown == 0 {
-                    st.error = Some(format!("{e:#}"));
+                    st.error = Some(Arc::new(e));
                 }
                 if let Some(k) = (c.next..c.track.samples.len()).find(|&k| c.track.samples[k].sync) {
                     c.next = k;
@@ -485,6 +490,8 @@ impl Tile {
             st.error = None;
             if !keep_duration {
                 st.duration = None;
+                #[cfg(windows)]
+                { st.extension = None; }
             }
             cvar.notify_all();
             st.generation
@@ -499,6 +506,8 @@ impl Tile {
 
 pub struct Player {
     clock: Clock,
+    #[cfg(windows)]
+    resume_after_setup: bool,
     tiles: Vec<Tile>,
     segments: Vec<Segment>,
     durations: Vec<f64>,
@@ -704,7 +713,7 @@ impl Player {
                             let mut st = s.0.lock().unwrap_or_else(|e| e.into_inner());
                             st.frames.clear();
                             st.eof = true;
-                            st.error = Some("This clip couldn't be played.".into());
+                            st.error = Some(Arc::new(anyhow::anyhow!("This clip couldn't be played.")));
                             s.1.notify_all();
                         }
                     })
@@ -714,6 +723,8 @@ impl Player {
             .collect();
         Self {
             clock: Clock::new(),
+            #[cfg(windows)]
+            resume_after_setup: false,
             tiles,
             segments: Vec::new(),
             durations: Vec::new(),
@@ -808,6 +819,8 @@ impl Player {
     }
 
     fn open_segment(&mut self, seg: usize, at: f64) {
+        #[cfg(windows)]
+        { self.resume_after_setup = false; }
         self.segment = seg;
         self.clock.set(at);
         self.pending = true;
@@ -846,6 +859,8 @@ impl Player {
     }
 
     pub fn set_playing(&mut self, playing: bool) {
+        #[cfg(windows)]
+        { self.resume_after_setup = false; }
         if self.has_media() {
             self.clock.set_playing(playing);
         }
@@ -1002,6 +1017,11 @@ impl Player {
             tile.finished = st.eof && st.frames.is_empty();
             if tile.finished {
                 tile.awaiting = false;
+                // Once opening has failed the previous clip's picture and
+                // telemetry must not appear behind the error or Store prompt.
+                if st.error.is_some() {
+                    tile.shown = None;
+                }
             }
             cvar.notify_all();
             if !st.eof || st.frames.len() >= 2 {
@@ -1083,6 +1103,15 @@ impl Player {
                 crate::trace::trace!("preloading segment {}", self.segment + 1);
             }
         }
+        // If every camera failed to open, zero duration is not the end of
+        // the clip. Hold the requested time while Windows gets the decoder.
+        #[cfg(windows)]
+        if all_done && seg_len == 0.0 && self.missing_extensions().next().is_some() {
+            let resume = self.resume_after_setup || self.clock.playing;
+            self.set_playing(false);
+            self.resume_after_setup = resume;
+            return;
+        }
         // End of this minute: go on to the next one.
         if all_done && self.clock.playing && t >= seg_len - 0.05 {
             if self.segment + 1 < self.segments.len() {
@@ -1103,8 +1132,47 @@ impl Player {
         self.tiles.get(slot).is_some_and(|t| t.active)
     }
 
-    pub fn slot_error(&self, slot: usize) -> Option<String> {
+    pub fn slot_error(&self, slot: usize) -> Option<Arc<anyhow::Error>> {
         self.tiles.get(slot).and_then(|t| t.shared.0.lock().unwrap_or_else(|e| e.into_inner()).error.clone())
+    }
+
+    #[cfg(windows)]
+    pub fn missing_extensions(&self) -> impl Iterator<Item = crate::codec_setup::Extension> + '_ {
+        self.tiles.iter().enumerate()
+            .filter(|(_, t)| t.active && t.finished && !t.awaiting)
+            .filter_map(|(slot, _)| self.slot_error(slot)?.downcast_ref().copied())
+    }
+
+    /// Only offer optional acceleration after a real picture has been
+    /// decoded for the selected clip. Never request it from file metadata.
+    #[cfg(windows)]
+    pub fn software_extension(&self, slot: usize) -> Option<crate::codec_setup::Extension> {
+        let tile = self.tiles.get(slot)?;
+        if !tile.active || tile.awaiting || tile.shown.is_none() {
+            return None;
+        }
+        tile.shared.0.lock().unwrap_or_else(|e| e.into_inner()).extension
+    }
+
+    #[cfg(windows)]
+    pub fn setup_requests(&self) -> impl Iterator<Item = crate::codec_setup::Extension> + '_ {
+        self.missing_extensions().chain((0..self.tiles.len()).filter_map(|slot| self.software_extension(slot)))
+    }
+
+    #[cfg(windows)]
+    pub fn retry_extension(&mut self, extension: crate::codec_setup::Extension) {
+        // A download can finish after the user has changed events. Never
+        // navigate back to the old selection or disturb an unrelated clip.
+        // Software playback is already working. When playing, switch to
+        // the newly available OS decoder on the next open without a jump.
+        let blocked = self.missing_extensions().any(|e| e == extension);
+        if self.has_media() && (blocked || (!self.is_playing() && self.setup_requests().any(|e| e == extension))) {
+            let resume = self.resume_after_setup;
+            self.open_segment(self.segment, self.local_time());
+            if resume {
+                self.set_playing(true);
+            }
+        }
     }
 
     /// Logs the cameras' formats in one line when they change (grouped:
@@ -1216,6 +1284,65 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn installing_a_native_decoder_does_not_restart_software_playback() {
+        use crate::codec_setup::Extension;
+        let mut p = Player::new();
+        p.segments = vec![Segment { start: 0, files: Default::default() }];
+        p.durations = vec![60.0];
+        p.set_playing(true);
+        let tile = &mut p.tiles[0];
+        tile.active = true;
+        tile.shared.0.lock().unwrap().extension = Some(Extension::Av1);
+        assert!(p.setup_requests().next().is_none(), "wait until the clip produces a picture");
+        p.tiles[0].shown = Some(Shown { id: 0, segment: 0, frame: Arc::default(), pts: 0.0, telemetry: None });
+        assert_eq!(p.setup_requests().next(), Some(Extension::Av1));
+        assert!(p.missing_extensions().next().is_none());
+        p.retry_extension(Extension::Av1);
+        assert!(p.is_playing());
+        assert!(!p.pending);
+        assert!(p.tiles[0].shown.is_some());
+        p.set_playing(false);
+        p.retry_extension(Extension::Av1);
+        assert!(p.pending);
+        assert!(!p.is_playing());
+        assert!(p.setup_requests().next().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_codec_keeps_the_current_segment_for_retry() {
+        let mut p = Player::new();
+        p.segments = [0, 60].map(|start| Segment { start, files: Default::default() }).into();
+        p.durations = vec![60.0, 60.0];
+        p.set_rate(0.0);
+        p.clock.set(22.0);
+        p.set_playing(true);
+        p.pending = true;
+        for tile in p.tiles.iter_mut().take(4) {
+            tile.active = true;
+            tile.awaiting = true;
+            tile.shown = Some(Shown { id: 1, segment: 1, frame: Arc::default(), pts: 0.0, telemetry: None });
+            let mut st = tile.shared.0.lock().unwrap();
+            st.eof = true;
+            st.error = Some(Arc::new(crate::codec_setup::Extension::Hevc.into()));
+        }
+        p.tick();
+        assert_eq!(p.segment, 0, "do not skip to the next minute while looking for the decoder");
+        assert!((p.local_time() - 22.0).abs() < 0.1);
+        assert!(!p.is_playing());
+        assert!(p.tiles.iter().all(|tile| tile.shown.is_none()), "a different clip's picture must not stay visible");
+        assert!(!p.busy.load(std::sync::atomic::Ordering::Relaxed));
+        p.retry_extension(crate::codec_setup::Extension::Av1);
+        assert!(!p.is_playing());
+        assert_eq!(p.missing_extensions().count(), 4);
+        p.retry_extension(crate::codec_setup::Extension::Hevc);
+        assert!(p.is_playing());
+        assert_eq!(p.segment, 0);
+        assert!((p.local_time() - 22.0).abs() < 0.1);
+    }
 
     #[test]
     fn lengths_estimated_from_file_names() {

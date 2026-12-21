@@ -12,7 +12,7 @@
 # so installing it upgrades them in place, and Electron Studio's own .deb
 # updater installs it from the manifest for its architecture (the names
 # above are the ones it looks for).
-# Video decoding uses the system's GStreamer, loaded at run time.
+# GStreamer is loaded at run time. HEVC and AV1 have built-in fallbacks.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
@@ -53,12 +53,13 @@ Sentry Studio for Linux, $LABEL
 
 Run ./sentry-studio from this folder (or pass a TeslaCam folder: ./sentry-studio /path/to/TeslaCam).
 
-Video decoding uses GStreamer from your distribution. Install it with:
+Studio includes HEVC (H.265) and AV1 software decoders for offline playback.
+Install GStreamer from your distribution for H.264, accelerated playback and export.
   Arch, CachyOS, Manjaro:  sudo pacman -S --needed gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugin-va gst-libav
   Debian, Ubuntu, Mint:    sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
   Fedora:                  sudo dnf install gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-libav
-The GPU is used when GStreamer has a hardware decoder for it (VA-API on Intel and AMD,
-NVDEC on NVIDIA); otherwise video is decoded on the CPU. Running from a terminal shows which.
+Studio uses a GPU decoder when GStreamer provides one (VA-API on Intel and AMD,
+NVDEC on NVIDIA). Otherwise it decodes on the CPU.
 TXT
 (cd "$WORK" && "${TAR[@]}" -czf "$OUT/SentryStudio-$VERSION-linux-$ARCH.tar.gz" sentry-studio)
 
@@ -93,7 +94,7 @@ Priority: optional
 Homepage: https://github.com/Sentry-Six/Sentry-Six
 Description: Sentry Studio, the TeslaCam viewer
  Synced six-camera Tesla dashcam playback with telemetry, map and drive
- history. Video is decoded by GStreamer (VA-API or NVDEC when available).
+ history. Supports GStreamer acceleration and built-in HEVC and AV1 playback.
 CTL
 (cd "$D/data" && find . -type f -o -type l | sed 's|^\./||' | sort | while read -r f; do [ -f "$f" ] && [ ! -L "$f" ] && echo "$(md5_of "$f")  $f"; done) > "$D/control/md5sums"
 (cd "$D/control" && "${TAR[@]}" -czf ../control.tar.gz ./control ./md5sums)

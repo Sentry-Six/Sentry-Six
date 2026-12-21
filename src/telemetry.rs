@@ -11,6 +11,10 @@ pub use crate::sei::SeiMetadata;
 /// The telemetry in one H.264 or H.265 sample (length-prefixed NAL units),
 /// if any.
 pub fn sample_telemetry(data: &[u8], length_size: usize, codec: crate::mp4::Codec) -> Option<SeiMetadata> {
+    // AV1 has no length-prefixed SEI NAL units.
+    if !(1..=4).contains(&length_size) {
+        return None;
+    }
     let mut found = None;
     let mut p = 0usize;
     while p + length_size <= data.len() {

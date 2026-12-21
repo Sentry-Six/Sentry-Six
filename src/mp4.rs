@@ -19,12 +19,12 @@ pub struct Sample {
     pub sync: bool,
 }
 
-/// The video codec: H.264 (Tesla) or H.265 (clips converted by earlier
-/// versions of Sentry Studio, some other dashcams).
+/// H.264 from the car and the formats used by footage converters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
     H264,
     H265,
+    Av1,
 }
 
 #[derive(Debug, Clone)]
@@ -32,10 +32,13 @@ pub struct VideoTrack {
     pub codec: Codec,
     /// H.265 only: its video parameter sets.
     pub vps: Vec<Vec<u8>>,
+    /// VideoToolbox takes the MP4 configuration atom as a format extension.
+    #[cfg(target_os = "macos")]
+    pub av1_config: Vec<u8>,
     pub timescale: u32,
     pub width: u32,
     pub height: u32,
-    /// Bytes in each NAL unit's length prefix (from avcC).
+    /// Bytes in each NAL unit's length prefix. AV1 has OBUs instead.
     pub nal_length_size: u8,
     pub sps: Vec<Vec<u8>>,
     pub pps: Vec<Vec<u8>>,
@@ -359,17 +362,20 @@ fn parse_video_trak(mdia: &[u8]) -> Result<VideoTrack> {
     }
     let stbl = child(child(mdia, b"minf")?, b"stbl")?;
 
-    // Sample description: avc1 + avcC, or hvc1 + hvcC.
+    // Sample description and the corresponding codec configuration.
     let stsd = child(stbl, b"stsd")?;
     let entries = children(stsd.get(8..).ok_or_else(|| anyhow!("truncated stsd"))?)?;
     let entry = entries.first().ok_or_else(|| anyhow!("empty stsd"))?;
     let codec = match &entry.typ {
         b"avc1" | b"avc3" => Codec::H264,
         b"hvc1" | b"hev1" => Codec::H265,
-        other => bail!("unsupported video codec {} (H.264 and H.265 play)", String::from_utf8_lossy(other)),
+        b"av01" => Codec::Av1,
+        other => bail!("unsupported video codec {} (H.264, H.265 and AV1 play)", String::from_utf8_lossy(other)),
     };
     let width = be16(entry.body, 24)? as u32;
     let height = be16(entry.body, 26)? as u32;
+    #[cfg(target_os = "macos")]
+    let mut av1_config = Vec::new();
     let (nal_length_size, vps, sps, pps) = match codec {
         Codec::H264 => {
             let avcc = child(entry.body.get(78..).ok_or_else(|| anyhow!("truncated avc1"))?, b"avcC")?;
@@ -380,8 +386,19 @@ fn parse_video_trak(mdia: &[u8]) -> Result<VideoTrack> {
             let hvcc = child(entry.body.get(78..).ok_or_else(|| anyhow!("truncated hvc1"))?, b"hvcC")?;
             parse_hvcc(hvcc)?
         }
+        Codec::Av1 => {
+            let config = child(entry.body.get(78..).context("truncated av01")?, b"av1C")?;
+            // A sync sample carries its sequence header in-band. Check the
+            // AV1CodecConfigurationRecord marker and version before playback.
+            if config.len() < 4 || config[0] != 0x81 {
+                bail!("invalid AV1 configuration");
+            }
+            #[cfg(target_os = "macos")]
+            av1_config.extend_from_slice(config);
+            (0, Vec::new(), Vec::new(), Vec::new())
+        }
     };
-    if sps.is_empty() || pps.is_empty() {
+    if matches!(codec, Codec::H264 | Codec::H265) && (sps.is_empty() || pps.is_empty()) {
         bail!("clip has no parameter sets");
     }
 
@@ -511,6 +528,8 @@ fn parse_video_trak(mdia: &[u8]) -> Result<VideoTrack> {
     Ok(VideoTrack {
         codec,
         vps,
+        #[cfg(target_os = "macos")]
+        av1_config,
         timescale,
         width,
         height,
@@ -525,6 +544,29 @@ fn parse_video_trak(mdia: &[u8]) -> Result<VideoTrack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn av1_needs_a_valid_configuration_and_has_no_nal_units() -> Result<()> {
+        use crate::export::mp4_writer::{CodecConfig, Mp4Writer};
+        let read = |config| -> Result<VideoTrack> {
+            let path = std::env::temp_dir().join(format!("studio-{}.mp4", uuid::Uuid::new_v4()));
+            let mut writer = Mp4Writer::create(&path, 640, 360, 24)?;
+            writer.write_sample(&[0x32, 0x01, 0x00], 1, true, 0)?;
+            writer.finish(&CodecConfig { entry: *b"av01", config_box: *b"av1C", config })?;
+            let track = read_video_track(&File::open(&path)?);
+            std::fs::remove_file(path)?;
+            track
+        };
+        let track = read(vec![0x81, 0x01, 0x0c, 0])?;
+        assert_eq!(track.codec, Codec::Av1);
+        assert_eq!(track.nal_length_size, 0);
+        assert_eq!(track.samples.len(), 1);
+        assert!(crate::telemetry::sample_telemetry(&[0x32, 0x01, 0], 0, track.codec).is_none());
+        for config in [vec![0x81], vec![0x01, 0, 0, 0]] {
+            assert!(read(config).unwrap_err().to_string().contains("invalid AV1 configuration"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn damaged_box_sizes_are_refused() {

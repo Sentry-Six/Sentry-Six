@@ -1,5 +1,7 @@
 {
   "en": {
+    "app.privacyCodecs": "Studio may ask Microsoft Store to install a missing HEVC or AV1 extension for playback. You approve any purchase.",
+    "app.codecRequired": "Install {codec} to play this clip.",
     "app.arrived": "Arrived",
     "app.cam": "cam",
     "app.chooseFolderTitle": "Choose dashcam folder",
@@ -399,6 +401,8 @@
     "app.privacySummaryAppStore": "By using Sentry Studio, you agree to our Terms of Service and Privacy Policy. Your dashcam footage stays on your device. Map tiles come from tiles.sentryusb.com, which sees roughly where you drive. To show place names, drive start and end points are sent to OpenStreetMap Nominatim; you can turn this off in Settings › Playback & Overlays › Map."
   },
   "es": {
+    "app.privacyCodecs": "Studio puede pedir a Microsoft Store que instale la extensión HEVC o AV1 que falte para reproducir vídeos. Cualquier compra requiere tu aprobación.",
+    "app.codecRequired": "Instala {codec} para reproducir este vídeo.",
     "app.arrived": "Llegada",
     "app.cam": "cám",
     "app.chooseFolderTitle": "Elegir carpeta de la dashcam",
@@ -798,6 +802,8 @@
     "app.privacySummaryAppStore": "Al usar Sentry Studio, aceptas nuestros Términos del servicio y nuestra Política de privacidad. Tus grabaciones de la dashcam se quedan en tu dispositivo. Los mapas vienen de tiles.sentryusb.com, que ve aproximadamente por dónde conduces. Para mostrar los nombres de los lugares, los puntos de inicio y fin de cada viaje se envían a OpenStreetMap Nominatim; puedes desactivarlo en Ajustes."
   },
   "fr": {
+    "app.privacyCodecs": "Pour lire une vidéo, Studio peut demander au Microsoft Store d’installer l’extension HEVC ou AV1 manquante. Tout achat nécessite votre accord.",
+    "app.codecRequired": "Installez {codec} pour lire cette vidéo.",
     "app.arrived": "Arrivée",
     "app.cam": "cam",
     "app.chooseFolderTitle": "Choisir le dossier de la dashcam",
@@ -1197,6 +1203,8 @@
     "app.privacySummaryAppStore": "En utilisant Sentry Studio, vous acceptez nos Conditions d'utilisation et notre Politique de confidentialité. Vos vidéos de dashcam restent sur votre appareil. Les cartes viennent de tiles.sentryusb.com, qui voit à peu près où vous roulez. Pour afficher les noms de lieux, les points de départ et d'arrivée des trajets sont envoyés à OpenStreetMap Nominatim ; vous pouvez désactiver cela dans les Paramètres."
   },
   "de": {
+    "app.privacyCodecs": "Studio kann den Microsoft Store bitten, eine fehlende HEVC- oder AV1-Erweiterung für die Wiedergabe zu installieren. Jeder Kauf erfordert deine Zustimmung.",
+    "app.codecRequired": "Installiere {codec}, um diesen Clip abzuspielen.",
     "app.arrived": "Ankunft",
     "app.cam": "Kam.",
     "app.chooseFolderTitle": "Dashcam-Ordner wählen",
@@ -1596,6 +1604,8 @@
     "app.privacySummaryAppStore": "Mit der Nutzung von Sentry Studio stimmen Sie unseren Nutzungsbedingungen und unserer Datenschutzerklärung zu. Ihre Dashcam-Aufnahmen bleiben auf Ihrem Gerät. Kartenbilder kommen von tiles.sentryusb.com, das ungefähr sieht, wo Sie fahren. Für Ortsnamen werden Start- und Endpunkte von Fahrten an OpenStreetMap Nominatim gesendet; das können Sie in den Einstellungen ausschalten."
   },
   "zh": {
+    "app.privacyCodecs": "播放视频时，Studio 可能会请求 Microsoft Store 安装缺少的 HEVC 或 AV1 扩展。任何购买都需要你确认。",
+    "app.codecRequired": "请安装 {codec} 以播放此片段。",
     "app.arrived": "到达",
     "app.cam": "个摄像头",
     "app.chooseFolderTitle": "选择行车记录仪文件夹",
@@ -1995,6 +2005,8 @@
     "app.privacySummaryAppStore": "使用 Sentry Studio 即表示你同意我们的服务条款和隐私政策。你的行车记录仪录像会保留在你的设备上。地图图像来自 tiles.sentryusb.com，该服务器能大致看到你的行驶位置。为了显示地名，行程的起点和终点会发送到 OpenStreetMap Nominatim；你可以在设置中关闭此功能。"
   },
   "ja": {
+    "app.privacyCodecs": "再生に必要な HEVC または AV1 拡張機能がない場合、Studio は Microsoft Store にインストールを要求することがあります。購入にはユーザーの承認が必要です。",
+    "app.codecRequired": "この動画を再生するには {codec} をインストールしてください。",
     "app.arrived": "到着",
     "app.cam": "カメラ",
     "app.chooseFolderTitle": "ドライブレコーダーのフォルダを選択",
@@ -2394,6 +2406,8 @@
     "app.privacySummaryAppStore": "Sentry Studio を使用すると、利用規約とプライバシーポリシーに同意したことになります。ドライブレコーダーの映像はお使いのデバイスに保存されたままです。地図画像は tiles.sentryusb.com から取得され、おおよその走行場所が伝わります。地名を表示するため、走行の出発地点と到着地点が OpenStreetMap Nominatim に送信されます。この機能は設定でオフにできます。"
   },
   "ko": {
+    "app.privacyCodecs": "재생에 필요한 HEVC 또는 AV1 확장 기능이 없으면 Studio가 Microsoft Store에 설치를 요청할 수 있습니다. 구매하려면 사용자의 승인이 필요합니다.",
+    "app.codecRequired": "이 동영상을 재생하려면 {codec}을(를) 설치하세요.",
     "app.arrived": "도착",
     "app.cam": "카메라",
     "app.chooseFolderTitle": "블랙박스 폴더 선택",
@@ -2793,6 +2807,8 @@
     "app.privacySummaryAppStore": "Sentry Studio를 사용하면 서비스 약관 및 개인정보 처리방침에 동의하는 것입니다. 블랙박스 영상은 기기에만 저장됩니다. 지도 이미지는 tiles.sentryusb.com에서 받아오며, 대략적인 주행 위치가 전달됩니다. 장소 이름을 표시하기 위해 주행의 출발 및 도착 지점이 OpenStreetMap Nominatim으로 전송되며, 설정에서 끌 수 있습니다."
   },
   "pt": {
+    "app.privacyCodecs": "Para reproduzir o vídeo, o Studio pode solicitar à Microsoft Store a instalação de uma extensão HEVC ou AV1 que esteja faltando. Qualquer compra exige sua aprovação.",
+    "app.codecRequired": "Instale {codec} para reproduzir este vídeo.",
     "app.arrived": "Chegada",
     "app.cam": "câm",
     "app.chooseFolderTitle": "Escolher pasta da dashcam",
@@ -3192,6 +3208,8 @@
     "app.privacySummaryAppStore": "Ao usar o Sentry Studio, você concorda com nossos Termos de Serviço e nossa Política de Privacidade. Suas gravações da dashcam ficam no seu dispositivo. As imagens do mapa vêm de tiles.sentryusb.com, que vê aproximadamente por onde você dirige. Para mostrar nomes de lugares, os pontos de início e fim das viagens são enviados ao OpenStreetMap Nominatim; você pode desativar isso nas Configurações."
   },
   "ru": {
+    "app.privacyCodecs": "Для воспроизведения Studio может запросить установку недостающего расширения HEVC или AV1 из Microsoft Store. Любая покупка требует вашего подтверждения.",
+    "app.codecRequired": "Установите {codec} для просмотра этого видео.",
     "app.arrived": "Прибытие",
     "app.cam": "кам.",
     "app.chooseFolderTitle": "Выберите папку видеорегистратора",
@@ -3591,6 +3609,8 @@
     "app.privacySummaryAppStore": "Используя Sentry Studio, вы принимаете наши Условия использования и Политику конфиденциальности. Записи видеорегистратора остаются на вашем устройстве. Изображения карты загружаются с tiles.sentryusb.com, который видит, где вы примерно ездите. Чтобы показывать названия мест, начальные и конечные точки поездок отправляются в OpenStreetMap Nominatim; это можно отключить в настройках."
   },
   "it": {
+    "app.privacyCodecs": "Per la riproduzione, Studio può chiedere a Microsoft Store di installare l’estensione HEVC o AV1 mancante. Ogni acquisto richiede la tua approvazione.",
+    "app.codecRequired": "Installa {codec} per riprodurre questo video.",
     "app.arrived": "Arrivo",
     "app.cam": "cam",
     "app.chooseFolderTitle": "Scegli la cartella della dashcam",
@@ -3990,6 +4010,8 @@
     "app.privacySummaryAppStore": "Usando Sentry Studio accetti i nostri Termini di servizio e la nostra Informativa sulla privacy. I filmati della dashcam restano sul tuo dispositivo. Le immagini della mappa arrivano da tiles.sentryusb.com, che vede più o meno dove guidi. Per mostrare i nomi dei luoghi, i punti di partenza e di arrivo dei viaggi vengono inviati a OpenStreetMap Nominatim; puoi disattivarlo nelle Impostazioni."
   },
   "nl": {
+    "app.privacyCodecs": "Studio kan de Microsoft Store vragen om een ontbrekende HEVC- of AV1-extensie voor het afspelen te installeren. Voor elke aankoop is je toestemming nodig.",
+    "app.codecRequired": "Installeer {codec} om deze clip af te spelen.",
     "app.arrived": "Aankomst",
     "app.cam": "cam",
     "app.chooseFolderTitle": "Dashcammap kiezen",
@@ -4389,6 +4411,8 @@
     "app.privacySummaryAppStore": "Door Sentry Studio te gebruiken ga je akkoord met onze Servicevoorwaarden en ons Privacybeleid. Je dashcambeelden blijven op je apparaat. Kaartbeelden komen van tiles.sentryusb.com, dat ongeveer ziet waar je rijdt. Om plaatsnamen te tonen, worden begin- en eindpunten van ritten naar OpenStreetMap Nominatim gestuurd; dit kun je uitzetten in de Instellingen."
   },
   "pl": {
+    "app.privacyCodecs": "Aby odtworzyć film, Studio może poprosić Microsoft Store o zainstalowanie brakującego rozszerzenia HEVC lub AV1. Każdy zakup wymaga Twojej zgody.",
+    "app.codecRequired": "Zainstaluj {codec}, aby odtworzyć ten film.",
     "app.arrived": "Przyjazd",
     "app.cam": "kam.",
     "app.chooseFolderTitle": "Wybierz folder kamery",
@@ -4788,6 +4812,8 @@
     "app.privacySummaryAppStore": "Korzystając z Sentry Studio, akceptujesz nasze Warunki korzystania z usługi i Politykę prywatności. Nagrania z kamery pozostają na Twoim urządzeniu. Obrazy mapy pochodzą z tiles.sentryusb.com, który widzi mniej więcej, gdzie jeździsz. Aby wyświetlać nazwy miejsc, punkty początkowe i końcowe przejazdów są wysyłane do OpenStreetMap Nominatim; możesz to wyłączyć w Ustawieniach."
   },
   "tr": {
+    "app.privacyCodecs": "Studio, oynatma için eksik olan HEVC veya AV1 uzantısını yüklemesini Microsoft Store'dan isteyebilir. Her satın alma işlemi onayınızı gerektirir.",
+    "app.codecRequired": "Bu klibi oynatmak için {codec} yükleyin.",
     "app.arrived": "Varış",
     "app.cam": "kam",
     "app.chooseFolderTitle": "Araç kamerası klasörünü seçin",

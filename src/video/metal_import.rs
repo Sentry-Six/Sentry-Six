@@ -65,7 +65,7 @@ impl Cache {
 
     /// The picture's two planes as textures, or None (then it is copied).
     pub fn import(&self, device: &wgpu::Device, frame: &Arc<Frame>) -> Option<Imported> {
-        let buffer = frame.pixel_buffer();
+        let buffer = frame.pixel_buffer()?;
         let read = wgpu::TextureUsages::TEXTURE_BINDING;
         let (y, y_cv) = self.plane(device, buffer, 0, MTLPixelFormat::R8Unorm, wgpu::TextureFormat::R8Unorm, read, None)?;
         let (uv, uv_cv) = self.plane(device, buffer, 1, MTLPixelFormat::RG8Unorm, wgpu::TextureFormat::Rg8Unorm, read, None)?;

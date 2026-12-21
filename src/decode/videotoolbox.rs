@@ -1,4 +1,4 @@
-//! macOS: hardware H.264 and H.265 decoding with VideoToolbox.
+//! macOS: H.264, HEVC and AV1 decoding with VideoToolbox.
 //!
 //! Each frame is decoded synchronously: `decode` hands VideoToolbox one
 //! sample and returns its picture (an NV12 CVPixelBuffer, scaled down by the
@@ -150,6 +150,26 @@ impl Decoder {
                     None,
                     NonNull::from(&mut format),
                 ),
+                Codec::Av1 => {
+                    use objc2_core_foundation::CFData;
+                    use objc2_core_media::{
+                        kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms, kCMVideoCodecType_AV1,
+                        CMVideoFormatDescriptionCreate,
+                    };
+                    // VideoToolbox expects the original av1C box payload,
+                    // including any configuration OBUs, in the sample entry.
+                    let key = CFString::from_str("av1C");
+                    let data = CFData::from_bytes(&track.av1_config);
+                    let atoms = CFDictionary::<CFString, CFType>::from_slices(&[&key], &[data.as_ref()]);
+                    let extensions = CFDictionary::<CFString, CFType>::from_slices(
+                        &[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms],
+                        &[(*atoms).as_ref()],
+                    );
+                    CMVideoFormatDescriptionCreate(
+                        None, kCMVideoCodecType_AV1, track.width as i32, track.height as i32,
+                        Some((*extensions).as_ref()), NonNull::from(&mut format),
+                    )
+                }
             }
         };
         if status != 0 || format.is_null() {

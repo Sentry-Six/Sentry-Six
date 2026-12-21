@@ -14,7 +14,7 @@ use iced::widget::{button, column, container, opaque, row, text};
 use iced::{Alignment, Element, Length};
 
 /// Bump when what the app sends changes, so everyone sees it again.
-pub const PRIVACY_VERSION: u32 = 2;
+pub const PRIVACY_VERSION: u32 = if cfg!(windows) { 3 } else { 2 };
 
 /// Accept unlocks after this long.
 pub const ACCEPT_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -37,16 +37,18 @@ pub fn view<'a>(elapsed: f32) -> Element<'a, Message> {
             .style(theme::welcome_link)
             .on_press(Message::Setting(crate::settings_view::Change::OpenLink(url)))
     };
+    // Windows can request missing playback extensions from Microsoft Store.
+    // Keep the accept button in reach in smaller windows and longer translations.
+    let summary = t(if crate::settings_view::APP_STORE { "app.privacySummaryAppStore" } else { "app.privacySummary" });
+    #[cfg(windows)]
+    let summary = format!("{}\n\n{summary}", t("app.privacyCodecs"));
+    let summary = text(summary).size(14).line_height(1.7).center().width(380);
+    #[cfg(windows)]
+    let summary = container(iced::widget::scrollable(summary).height(Length::Shrink).style(theme::thin_scroll)).max_height(230);
     let body = column![
         container(crate::svg_icon(SHIELD_SVG, 48.0 * pulse, theme::ACCENT)).center_x(Length::Fill).height(54),
         text(t("welcomeScreen.privacyTitle")).size(18).font(theme::semibold(theme::INTER)).color(theme::ACCENT),
-        // The App Store build makes no update checks, so its notice
-        // leaves that sentence out.
-        text(t(if crate::settings_view::APP_STORE { "app.privacySummaryAppStore" } else { "app.privacySummary" }))
-            .size(14)
-            .line_height(1.7)
-            .center()
-            .width(380),
+        summary,
         row![
             link(DOC_SVG, "welcomeScreen.termsLink", crate::settings_view::TERMS_URL),
             link(LOCK_SVG, "welcomeScreen.privacyLink", crate::settings_view::PRIVACY_URL),

@@ -247,6 +247,9 @@ def render():
         for name, path in chosen_files(package, files):
             with open(path, encoding="utf-8", errors="replace") as f:
                 text_block(f"{label}: {name}", f.read())
+        if package["name"] == "rusty_av1d":
+            # The Rust API carries its own notice in src/rust_api.rs.
+            text_block("dav1d-rs", "dav1d-rs (Rust API)\nCopyright (c) 2018 Luca Barbato\n\n" + MIT)
     return "\n".join(out).rstrip() + "\n", missing
 
 

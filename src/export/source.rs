@@ -323,8 +323,8 @@ mod tests {
         {
             use objc2_core_video::CVPixelBufferGetPixelFormatType;
             let f = dec.decode_at(reader.read(track.samples[0].offset, track.samples[0].size as usize).unwrap(), 0.0).unwrap();
-            if let Some(f) = f {
-                let fmt = CVPixelBufferGetPixelFormatType(f.pixel_buffer());
+            if let Some(buffer) = f.as_ref().and_then(|f| f.pixel_buffer()) {
+                let fmt = CVPixelBufferGetPixelFormatType(buffer);
                 println!("pixel format {:?}", std::str::from_utf8(&fmt.to_be_bytes()).unwrap_or("?"));
             }
         }

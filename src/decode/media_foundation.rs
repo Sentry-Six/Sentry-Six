@@ -1,11 +1,9 @@
-//! Windows: H.264 and H.265 decoding with Media Foundation's decoders
-//! (Microsoft's H.264 Video Decoder MFT, part of Windows, and its H.265 one,
-//! which comes with the HEVC Video Extensions).
+//! Windows: H.264, HEVC and AV1 decoding with Media Foundation.
 //!
 //! `decode_at` hands the MFT one sample and returns a picture if one is
 //! ready (low-latency mode gives back each picture as soon as its sample
 //! is in; with B-frames it can be an earlier sample's), and `drain` takes
-//! what's left at the end of a clip. The decoder wants Annex B input, so each sample's
+//! what's left at the end of a clip. H.264 and HEVC want Annex B input, so each sample's
 //! length-prefixed NAL units get start codes, and keyframes carry the SPS
 //! and PPS in front (so a seek to any keyframe decodes on its own).
 //!
@@ -17,17 +15,18 @@
 //! same decoders run on the CPU.
 
 use super::{half_nv12, Plane, MAX_OUTPUT_WIDTH};
+use crate::codec_setup::Extension;
 use crate::mp4::{Codec, VideoTrack};
 use anyhow::{anyhow, bail, Context, Result};
 use std::mem::ManuallyDrop;
 use std::sync::{Once, OnceLock};
 use windows::core::Interface;
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{HMODULE, REGDB_E_CLASSNOTREG};
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 
 /// MF_VERSION (MF_SDK_VERSION << 16 | MF_API_VERSION).
 const MF_VERSION: u32 = 0x0002_0070;
@@ -98,6 +97,7 @@ unsafe fn create_gpu() -> Result<Gpu> {
 }
 
 /// A decoded picture: NV12 copied out of the decoder's buffer.
+#[cfg_attr(test, derive(Default))]
 pub struct Frame {
     width: u32,
     height: u32,
@@ -182,6 +182,83 @@ fn hr(e: windows::core::Error, what: &str) -> anyhow::Error {
     anyhow!("{what} (Media Foundation error {:#010x})", e.code().0 as u32)
 }
 
+/// Store extensions register Media Foundation transforms, not necessarily
+/// COM classes. Activate the objects Windows returns, in its preferred order.
+/// Our ProcessInput/ProcessOutput loop requires synchronous transforms.
+fn discover(subtype: windows::core::GUID) -> Result<Option<IMFTransform>> {
+    let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: subtype };
+    let flags = MFT_ENUM_FLAG(MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_SORTANDFILTER.0);
+    let mut list = std::ptr::null_mut();
+    let mut count = 0;
+    unsafe { MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, flags, Some(&input), None, &mut list, &mut count) }
+        .map_err(|e| hr(e, "could not list Windows video decoders"))?;
+    if list.is_null() {
+        return Ok(None);
+    }
+    // Move every activation reference into Rust ownership before any early
+    // return. The pointer array itself was allocated with CoTaskMemAlloc.
+    let entries: Vec<_> = unsafe {
+        let entries = std::slice::from_raw_parts_mut(list, count as usize).iter_mut().filter_map(Option::take).collect();
+        CoTaskMemFree(Some(list.cast()));
+        entries
+    };
+    let mut last = None;
+    for entry in entries {
+        match unsafe { entry.ActivateObject::<IMFTransform>() } {
+            Ok(transform) => return Ok(Some(transform)),
+            Err(e) => last = Some(e),
+        }
+    }
+    match last {
+        Some(e) => Err(hr(e, "could not activate the installed video decoder")),
+        None => Ok(None),
+    }
+}
+
+fn subtype(codec: Codec) -> windows::core::GUID {
+    match codec {
+        Codec::H264 => MFVideoFormat_H264,
+        Codec::H265 => MFVideoFormat_HEVC,
+        Codec::Av1 => MFVideoFormat_AV1,
+    }
+}
+
+fn activate(codec: Codec) -> Result<IMFTransform> {
+    if codec == Codec::H264 {
+        return unsafe { CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| hr(e, "could not start the Windows H.264 decoder"));
+    }
+    if let Some(transform) = discover(subtype(codec))? {
+        return Ok(transform);
+    }
+    // Older installations can still expose the original HEVC COM class.
+    if codec == Codec::H265 {
+        match unsafe { CoCreateInstance(&CLSID_MSH265DecoderMFT, None, CLSCTX_INPROC_SERVER) } {
+            Ok(transform) => return Ok(transform),
+            Err(e) if e.code() == REGDB_E_CLASSNOTREG => {}
+            Err(e) => return Err(hr(e, "could not start the Windows HEVC decoder")),
+        }
+    }
+    Err(if codec == Codec::H265 { Extension::Hevc } else { Extension::Av1 }.into())
+}
+
+/// Called on a setup worker, after playback has started Media Foundation.
+/// A successful installer exit on its own does not guarantee activation.
+pub fn extension_available(extension: Extension) -> Result<bool> {
+    let codec = match extension {
+        Extension::Hevc => Codec::H265,
+        Extension::Av1 => Codec::Av1,
+    };
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+    let available = match activate(codec) {
+        Ok(_) => Ok(true),
+        Err(e) if e.is::<Extension>() => Ok(false),
+        Err(e) => Err(e),
+    };
+    unsafe { CoUninitialize() };
+    available
+}
+
 impl Decoder {
     pub fn new(track: &VideoTrack) -> Result<Self> {
         unsafe {
@@ -192,14 +269,7 @@ impl Decoder {
                 let _ = MFStartup(MF_VERSION, MFSTARTUP_FULL);
             });
         }
-        let (clsid, subtype) = match track.codec {
-            Codec::H264 => (CLSID_MSH264DecoderMFT, MFVideoFormat_H264),
-            Codec::H265 => (CLSID_MSH265DecoderMFT, MFVideoFormat_HEVC),
-        };
-        let transform: IMFTransform = unsafe { CoCreateInstance(&clsid, None, CLSCTX_INPROC_SERVER) }.map_err(|e| match track.codec {
-            Codec::H264 => hr(e, "could not start the Windows H.264 decoder"),
-            Codec::H265 => hr(e, "H.265 video needs Microsoft's HEVC Video Extensions (Microsoft Store)"),
-        })?;
+        let transform = activate(track.codec)?;
 
         let mut hardware = false;
         unsafe {
@@ -214,7 +284,7 @@ impl Decoder {
             }
             let input = MFCreateMediaType().map_err(|e| hr(e, "Media Foundation is not available"))?;
             input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            input.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
+            input.SetGUID(&MF_MT_SUBTYPE, &subtype(track.codec))?;
             input.SetUINT64(&MF_MT_FRAME_SIZE, ((track.width as u64) << 32) | track.height as u64)?;
             input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             if let Err(e) = transform.SetInputType(0, &input, 0) {
@@ -315,7 +385,7 @@ impl Decoder {
     /// Decodes one sample shown at `pts` seconds. The picture handed back
     /// may be an earlier sample's (see `Frame::pts`).
     pub fn decode_at(&mut self, data: &[u8], pts: f64) -> Result<Option<Frame>> {
-        let bytes = super::annex_b(data, self.nal_length_size, self.codec, &self.parameter_sets)?;
+        let bytes = super::sample_bytes(data, self.nal_length_size, self.codec, &self.parameter_sets)?;
         let sample = unsafe {
             let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
             let mut ptr = std::ptr::null_mut();
@@ -527,5 +597,59 @@ impl Drop for Decoder {
             let _ = self.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
             let _ = self.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One real camera clip with one picture per sample. Exercises both
+    /// activation and decoding, including delayed output and a mid-clip seek.
+    #[test]
+    #[ignore = "set SENTRY_DECODE_CLIP to a local H.264, HEVC or AV1 MP4"]
+    fn windows_playback() -> Result<()> {
+        let file = std::fs::File::open(std::env::var_os("SENTRY_DECODE_CLIP").unwrap())?;
+        let track = crate::mp4::read_video_track(&file)?;
+        let mut reader = crate::reader::WindowReader::new(file)?;
+        let mut decoder = Decoder::new(&track)?;
+        match track.codec {
+            Codec::H264 => {}
+            Codec::H265 => assert!(extension_available(Extension::Hevc)?),
+            Codec::Av1 => assert!(extension_available(Extension::Av1)?),
+        }
+        let mid = track.samples.len() / 2;
+        let seek = (0..=mid).rev().find(|&i| track.samples[i].sync).unwrap();
+        for (pass, start) in [0, seek].into_iter().enumerate() {
+            if pass != 0 {
+                decoder.reset();
+            }
+            let mut times = Vec::new();
+            let mut record = |frame: Frame| {
+                assert_eq!((frame.width(), frame.height()), (track.width, track.height));
+                if times.is_empty() {
+                    assert!(frame.with_planes(|y, _| y.data.iter().any(|&b| b > 16)).unwrap());
+                }
+                times.push((frame.pts().unwrap() * 1e7).round() as i64);
+            };
+            for (i, sample) in track.samples.iter().enumerate().skip(start) {
+                let bytes = reader.read(sample.offset, sample.size as usize)?;
+                if let Some(frame) = decoder.decode_at(bytes, track.pts_secs(i))? {
+                    record(frame);
+                }
+            }
+            for frame in decoder.drain() {
+                record(frame);
+            }
+            let mut expected: Vec<_> = (start..track.samples.len())
+                .map(|i| (track.pts_secs(i).max(0.0) * 1e7).round() as i64)
+                .collect();
+            eprintln!("{:?} GPU={} start={start} decoded={}/{}", track.codec, decoder.hardware, times.len(), expected.len());
+            times.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(times.len(), expected.len());
+            assert!(times == expected, "the decoded presentation times differ");
+        }
+        Ok(())
     }
 }

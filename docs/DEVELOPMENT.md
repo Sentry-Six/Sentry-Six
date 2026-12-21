@@ -7,8 +7,8 @@ cargo build --release
 ```
 
 `target/release/sentry-studio` opens your default folder, or a folder given
-on the command line. On Linux, video decoding also needs GStreamer (see
-Install in the [README](../README.md)).
+on the command line. On Linux, H.264 playback and export need GStreamer
+(see Install in the [README](../README.md)).
 
 ## Packaging
 
@@ -49,7 +49,7 @@ These run without a window (see `src/main.rs`):
 
 | Check | What it does |
 | --- | --- |
-| `--decode-check <clip>` | decodes every frame |
+| `--decode-check <clip>` | decodes every frame and counts delayed pictures after draining the decoder |
 | `--export-check <folder> [mobile\|medium\|high\|max] [speed] [out.mp4]` | exports a Sentry/Saved event or a day of clips with every camera, lists the video formats this computer can encode and prints how fast it went; `SENTRY_EXPORT_FORMAT=h264\|hevc\|av1` picks the format |
 | `--seek-check`, `--skip-check`, `--hold-check` | exercise the player |
 | `--drives-check` | loads drive data |
@@ -59,6 +59,14 @@ These run without a window (see `src/main.rs`):
 | `--gst-check <clip>` | runs the Linux (GStreamer) decoder; on macOS with Homebrew's `gstreamer` it compares every picture against VideoToolbox's |
 
 `cargo test` runs the unit tests.
+
+On Windows, set `SENTRY_DECODE_CLIP` to a local H.264, HEVC or AV1 MP4 with one picture per sample and run `cargo test --release windows_playback -- --ignored --nocapture`. This verifies frame counts and presentation times from the start and after a seek. Repeat with `SENTRY_STUDIO_SOFTWARE_DECODE=1` to check the CPU path.
+
+All three platforms try the system decoder first. If opening an HEVC or AV1 decoder fails, or it rejects the first sample, playback and export can use the bundled Rust decoders. On Linux, `SENTRY_STUDIO_GST_DECODER` deliberately skips fallback to isolate a specific plugin. The built-in decoders do not add any export encoders.
+
+To exercise the fallback, set `SENTRY_DECODE_CLIP` to an HEVC or AV1 MP4 and run `cargo test --release builtin_playback -- --ignored --nocapture`. The test simulates a missing system decoder and checks frame counts and timestamps before and after a seek. For a pixel comparison, set `SENTRY_DECODE_REFERENCE` to the corresponding raw NV12 file in presentation order. Use a closed GOP sample with one picture per MP4 sample. A difference of one level is allowed for high bit depth rounding.
+
+Only interactive Windows playback can request an extension. Studio tries each missing format once per launch and never accepts agreements or makes purchases. Scans, command-line checks and exports never install codecs. macOS and Linux need no network access for decoder setup.
 
 `THIRD-PARTY-NOTICES.txt` holds the app's licence and those of the fonts and crates it's built with; it ships with every package and opens from Settings › System › Licences. After changing dependencies, run `python3 -I tools/third-party-notices.py` (CI checks it's current).
 

@@ -244,6 +244,7 @@ fn decoder_elements(codec: Codec) -> &'static [&'static str] {
     match codec {
         Codec::H264 => &["vah264dec", "nvh264dec", "vaapih264dec", "v4l2slh264dec", "v4l2h264dec", "avdec_h264", "openh264dec"],
         Codec::H265 => &["vah265dec", "nvh265dec", "vaapih265dec", "v4l2slh265dec", "v4l2h265dec", "avdec_h265"],
+        Codec::Av1 => &["vaav1dec", "nvav1dec", "v4l2slav1dec", "dav1ddec", "av1dec", "avdec_av1"],
     }
 }
 
@@ -289,6 +290,7 @@ impl Pipeline {
         let (caps, parser) = match codec {
             Codec::H264 => ("video/x-h264,stream-format=byte-stream,alignment=au", "h264parse"),
             Codec::H265 => ("video/x-h265,stream-format=byte-stream,alignment=au", "h265parse"),
+            Codec::Av1 => ("video/x-av1,stream-format=obu-stream,alignment=tu", "av1parse"),
         };
         // Live: decoders built on GStreamer's codec base classes (VA,
         // NVDEC, V4L2) and FFmpeg's then hand pictures back as soon as
@@ -445,6 +447,7 @@ impl Decoder {
         match track.codec {
             Codec::H264 if tried.is_empty() => bail!("no H.264 decoder in GStreamer (install gst-libav or the VA-API plugins)"),
             Codec::H265 if tried.is_empty() => bail!("no H.265 decoder in GStreamer (install gst-libav or the VA-API plugins)"),
+            Codec::Av1 if tried.is_empty() => bail!("no AV1 decoder in GStreamer"),
             _ => bail!("GStreamer's decoders failed: {}", tried.join("; ")),
         }
     }
@@ -477,7 +480,7 @@ impl Decoder {
         if self.pipeline.pipeline.is_null() {
             bail!("the video decoder is not running");
         }
-        let bytes = super::annex_b(data, self.nal_length_size, self.codec, &self.parameter_sets)?;
+        let bytes = super::sample_bytes(data, self.nal_length_size, self.codec, &self.parameter_sets)?;
         unsafe {
             let buffer = (gst.buffer_new_allocate)(std::ptr::null_mut(), bytes.len(), std::ptr::null_mut());
             if buffer.is_null() {
@@ -650,7 +653,8 @@ fn announce(element: &str) {
     static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if !seen.iter().any(|e| e == element) {
-        let kind = if element.starts_with("avdec") || element.starts_with("openh264") { "CPU" } else { "GPU" };
+        let software = element.starts_with("avdec") || matches!(element, "openh264dec" | "av1dec" | "dav1ddec");
+        let kind = if software { "CPU" } else { "GPU" };
         log::info!("video decoding: {kind} (GStreamer {element})");
         seen.push(element.to_string());
         crate::applog::set_decoder(format!("{kind} (GStreamer {})", seen.join(", ")));

@@ -9,6 +9,8 @@
 mod applog;
 mod blur_editor;
 mod checks;
+#[cfg(windows)]
+mod codec_setup;
 mod dashboard;
 mod diagnostics;
 mod decode;
@@ -345,6 +347,8 @@ enum Tab {
 
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
+    #[cfg(windows)]
+    CodecSetup(codec_setup::Action),
     OpenFolder,
     FolderPicked(Option<PathBuf>),
     Scanned(PathBuf, Result<Vec<Collection>, String>),
@@ -596,6 +600,8 @@ struct App {
     deleting: bool,
     /// The update dialog, and the bytes downloaded so far.
     update: Option<update_view::Dialog>,
+    #[cfg(windows)]
+    codecs: codec_setup::Setup,
     update_progress: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// "Switch to pre-release builds?" is up.
     prerelease_question: bool,
@@ -686,6 +692,8 @@ impl App {
             delete_confirm: None,
             deleting: false,
             update: None,
+            #[cfg(windows)]
+            codecs: Default::default(),
             update_progress: Default::default(),
             prerelease_question: false,
             changelog: None,
@@ -729,6 +737,8 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            #[cfg(windows)]
+            Message::CodecSetup(action) => return self.codecs.handle(action, &mut self.player),
             Message::OpenFolder => return pick_folder(self.settings.default_folder.as_ref(), Message::FolderPicked),
             Message::FolderPicked(Some(path)) => {
                 self.error = None;
@@ -887,7 +897,12 @@ impl App {
                 self.player.tick();
                 self.animate_dashboard();
                 let editor = self.export_tick();
-                return Task::batch([self.follow_map(), editor]);
+                return Task::batch([
+                    self.follow_map(),
+                    editor,
+                    #[cfg(windows)]
+                    if self.privacy_pending() { Task::none() } else { self.codecs.ensure(&self.player) },
+                ]);
             }
             Message::DashDrag(dx, dy) => {
                 self.dash_offset += iced::Vector::new(dx, dy);
@@ -1270,7 +1285,11 @@ impl App {
                     self.settings.privacy_accepted = welcome::PRIVACY_VERSION;
                     settings::save(&self.settings);
                     log::info!("privacy notice {} accepted", welcome::PRIVACY_VERSION);
-                    return self.startup_update_check();
+                    return Task::batch([
+                        self.startup_update_check(),
+                        #[cfg(windows)]
+                        self.codecs.ensure(&self.player),
+                    ]);
                 }
             }
             // The App Store updates the App Store build.
@@ -2980,7 +2999,18 @@ impl App {
                 labels = labels.push(container(text(label).size(11).font(bold(INTER))).padding([4, 8]).style(theme::tile_label));
             }
             if let Some(e) = self.player.slot_error(idx) {
-                labels = labels.push(container(text(e).size(10).color(theme::ERROR)).padding([3, 8]).style(theme::tile_label));
+                #[cfg(windows)]
+                let setup = e.downcast_ref().map(|&extension| self.codecs.controls(extension));
+                #[cfg(not(windows))]
+                let setup: Option<Element<'_, Message>> = None;
+                let error = setup.unwrap_or_else(|| text(format!("{e:#}")).size(10).color(theme::ERROR).into());
+                labels = labels.push(container(error).padding([3, 8]).style(theme::tile_label));
+            }
+            #[cfg(windows)]
+            if !self.player.is_playing() {
+                if let Some(button) = self.player.software_extension(idx).and_then(|ext| self.codecs.optional_store(ext)) {
+                    labels = labels.push(button);
+                }
             }
             // A stack takes its size from its first layer: fill the tile.
             let mut layers = stack![space().width(Length::Fill).height(Length::Fill)];
