@@ -481,6 +481,33 @@ pub fn toast(_: &Theme) -> container::Style {
     }
 }
 
+/// A right-click context menu card.
+pub fn context_menu(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(rgba(15, 19, 26, 0.96).into()),
+        border: Border { color: white(0.12), width: 1.0, radius: 10.0.into() },
+        shadow: Shadow { color: black(0.35), offset: Vector::new(0.0, 8.0), blur_radius: 24.0 },
+        text_color: Some(TEXT),
+        ..Default::default()
+    }
+}
+
+/// An item in a right-click context menu.
+pub fn context_menu_item(_: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Pressed => Some(Color { a: 0.32, ..ACCENT }.into()),
+        button::Status::Hovered => Some(Color { a: 0.22, ..ACCENT }.into()),
+        _ => None,
+    };
+    button::Style {
+        background,
+        text_color: TEXT,
+        border: Border { radius: 6.0.into(), ..Default::default() },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
 /// The dot at the start of a toast.
 pub fn toast_dot(_: &Theme) -> container::Style {
     container::Style { background: Some(white(0.35).into()), border: Border { radius: 999.0.into(), ..Default::default() }, ..Default::default() }
