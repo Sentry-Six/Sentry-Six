@@ -1,6 +1,33 @@
 {
   "versions": [
     {
+      "version": "2026.52.1",
+      "date": "2026-12-21",
+      "title": "HEVC and AV1 Playback",
+      "changes": [
+        {
+          "type": "feature",
+          "description": "Play AV1 MP4 clips on Windows, macOS and Linux. You can also use them in video exports."
+        },
+        {
+          "type": "improvement",
+          "description": "Studio switches to a built-in decoder when your computer cannot open an HEVC (H.265) or AV1 clip. This works offline, even without a separate codec pack."
+        },
+        {
+          "type": "improvement",
+          "description": "On Windows, Studio can set up a missing Microsoft video extension in the background while the clip plays. If approval is needed, pause the video to open the Microsoft Store."
+        },
+        {
+          "type": "fix",
+          "description": "Windows now recognizes installed HEVC extensions that Studio previously reported as missing."
+        },
+        {
+          "type": "fix",
+          "description": "If a camera clip fails to open, its tile clears the previous clip's picture and telemetry."
+        }
+      ]
+    },
+    {
       "version": "2026.51.1",
       "date": "2026-12-19",
       "title": "Pulse and Self-Driving View",
