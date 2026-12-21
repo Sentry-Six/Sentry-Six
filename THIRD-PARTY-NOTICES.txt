@@ -3788,6 +3788,11 @@ https://github.com/hecrj/window_clipboard
 Copyright 2019 Héctor Ramón, window_clipboard contributors
 MIT: the standard text in "Standard licence texts: MIT", above.
 
+windows 0.101.0 (MIT OR Apache-2.0)
+https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+MIT: the standard text in "Standard licence texts: MIT", above.
+
 windows 0.58.0 (MIT OR Apache-2.0)
 https://github.com/microsoft/windows-rs
     Copyright (c) Microsoft Corporation.
@@ -3798,7 +3803,17 @@ https://github.com/microsoft/windows-rs
     Copyright (c) Microsoft Corporation.
 MIT: the standard text in "Standard licence texts: MIT", above.
 
+windows-collections 0.101.0 (MIT OR Apache-2.0)
+https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+MIT: the standard text in "Standard licence texts: MIT", above.
+
 windows-collections 0.3.2 (MIT OR Apache-2.0)
+https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+MIT: the standard text in "Standard licence texts: MIT", above.
+
+windows-core 0.101.0 (MIT OR Apache-2.0)
 https://github.com/microsoft/windows-rs
     Copyright (c) Microsoft Corporation.
 MIT: the standard text in "Standard licence texts: MIT", above.
@@ -3813,7 +3828,17 @@ https://github.com/microsoft/windows-rs
     Copyright (c) Microsoft Corporation.
 MIT: the standard text in "Standard licence texts: MIT", above.
 
+windows-future 0.101.0 (MIT OR Apache-2.0)
+https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+MIT: the standard text in "Standard licence texts: MIT", above.
+
 windows-future 0.3.2 (MIT OR Apache-2.0)
+https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+MIT: the standard text in "Standard licence texts: MIT", above.
+
+windows-implement 0.101.0 (MIT OR Apache-2.0)
 https://github.com/microsoft/windows-rs
     Copyright (c) Microsoft Corporation.
 MIT: the standard text in "Standard licence texts: MIT", above.
@@ -3828,6 +3853,11 @@ https://github.com/microsoft/windows-rs
     Copyright (c) Microsoft Corporation.
 MIT: the standard text in "Standard licence texts: MIT", above.
 
+windows-interface 0.101.0 (MIT OR Apache-2.0)
+https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+MIT: the standard text in "Standard licence texts: MIT", above.
+
 windows-interface 0.58.0 (MIT OR Apache-2.0)
 https://github.com/microsoft/windows-rs
     Copyright (c) Microsoft Corporation.
@@ -3838,12 +3868,32 @@ https://github.com/microsoft/windows-rs
     Copyright (c) Microsoft Corporation.
 MIT: the standard text in "Standard licence texts: MIT", above.
 
+windows-link 0.101.0 (MIT OR Apache-2.0)
+https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+MIT: the standard text in "Standard licence texts: MIT", above.
+
 windows-link 0.2.1 (MIT OR Apache-2.0)
 https://github.com/microsoft/windows-rs
     Copyright (c) Microsoft Corporation.
 MIT: the standard text in "Standard licence texts: MIT", above.
 
+windows-numerics 0.101.0 (MIT OR Apache-2.0)
+https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+MIT: the standard text in "Standard licence texts: MIT", above.
+
 windows-numerics 0.3.1 (MIT OR Apache-2.0)
+https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+MIT: the standard text in "Standard licence texts: MIT", above.
+
+windows-reference 0.101.0 (MIT OR Apache-2.0)
+https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+MIT: the standard text in "Standard licence texts: MIT", above.
+
+windows-result 0.101.0 (MIT OR Apache-2.0)
 https://github.com/microsoft/windows-rs
     Copyright (c) Microsoft Corporation.
 MIT: the standard text in "Standard licence texts: MIT", above.
@@ -3859,6 +3909,11 @@ https://github.com/microsoft/windows-rs
 MIT: the standard text in "Standard licence texts: MIT", above.
 
 windows-strings 0.1.0 (MIT OR Apache-2.0)
+https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+MIT: the standard text in "Standard licence texts: MIT", above.
+
+windows-strings 0.101.0 (MIT OR Apache-2.0)
 https://github.com/microsoft/windows-rs
     Copyright (c) Microsoft Corporation.
 MIT: the standard text in "Standard licence texts: MIT", above.
@@ -3883,7 +3938,17 @@ https://github.com/microsoft/windows-rs
     Copyright (c) Microsoft Corporation.
 MIT: the standard text in "Standard licence texts: MIT", above.
 
+windows-threading 0.101.0 (MIT OR Apache-2.0)
+https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+MIT: the standard text in "Standard licence texts: MIT", above.
+
 windows-threading 0.2.1 (MIT OR Apache-2.0)
+https://github.com/microsoft/windows-rs
+    Copyright (c) Microsoft Corporation.
+MIT: the standard text in "Standard licence texts: MIT", above.
+
+windows-time 0.101.0 (MIT OR Apache-2.0)
 https://github.com/microsoft/windows-rs
     Copyright (c) Microsoft Corporation.
 MIT: the standard text in "Standard licence texts: MIT", above.
