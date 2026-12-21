@@ -57,6 +57,8 @@ pub const USER_AGENT: &str =
 mod win_console;
 #[cfg(windows)]
 mod win_icon;
+#[cfg(windows)]
+mod win_shell;
 mod timeline;
 mod trace;
 mod video;
