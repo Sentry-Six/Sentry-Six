@@ -42,9 +42,10 @@ pub fn view<'a>(elapsed: f32) -> Element<'a, Message> {
     let summary = t(if crate::settings_view::APP_STORE { "app.privacySummaryAppStore" } else { "app.privacySummary" });
     #[cfg(windows)]
     let summary = format!("{}\n\n{summary}", t("app.privacyCodecs"));
-    let summary = text(summary).size(14).line_height(1.7).center().width(380);
-    #[cfg(windows)]
-    let summary = container(iced::widget::scrollable(summary).height(Length::Shrink).style(theme::thin_scroll)).max_height(230);
+    let summary = text(summary).size(14).line_height(1.7).center().width(Length::Fill);
+    let summary = iced::widget::scrollable(container(summary).padding([0, 12]))
+        .height(Length::Fill)
+        .style(theme::thin_scroll);
     let body = column![
         container(crate::svg_icon(SHIELD_SVG, 48.0 * pulse, theme::ACCENT)).center_x(Length::Fill).height(54),
         text(t("welcomeScreen.privacyTitle")).size(18).font(theme::semibold(theme::INTER)).color(theme::ACCENT),
@@ -53,7 +54,9 @@ pub fn view<'a>(elapsed: f32) -> Element<'a, Message> {
             link(DOC_SVG, "welcomeScreen.termsLink", crate::settings_view::TERMS_URL),
             link(LOCK_SVG, "welcomeScreen.privacyLink", crate::settings_view::PRIVACY_URL),
         ]
-        .spacing(20),
+        .spacing(12)
+        .wrap()
+        .vertical_spacing(6),
     ]
     .spacing(16)
     .align_x(Alignment::Center);
@@ -64,7 +67,6 @@ pub fn view<'a>(elapsed: f32) -> Element<'a, Message> {
             .align_y(Alignment::Center),
     )
     .padding([12, 28])
-    .width(220)
     .style(theme::primary_button)
     .on_press_maybe(ready.then_some(Message::AcceptPrivacy));
     // Until it unlocks it has no action, so it shows the disabled style
@@ -73,10 +75,11 @@ pub fn view<'a>(elapsed: f32) -> Element<'a, Message> {
     let dialog = container(column![
         container(text(t("welcomeScreen.title")).size(20).font(theme::semibold(theme::INTER))).center_x(Length::Fill).padding([24, 22]),
         container(container(iced::widget::space().height(1)).width(Length::Fill).style(theme::welcome_line)).padding([0, 22]),
-        container(body).padding([30, 24]).width(Length::Fill),
+        container(body).padding([16, 24]).width(Length::Fill).height(Length::Fill),
         container(accept).center_x(Length::Fill).padding([20, 24]).style(theme::modal_footer),
     ])
-    .width(480)
+    .width(500)
+    .max_height(610)
     .clip(true)
     .style(theme::modal);
 

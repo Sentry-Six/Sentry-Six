@@ -386,7 +386,7 @@ pub fn download(asset: &Asset, progress: &AtomicU64) -> Result<PathBuf, String> 
     let sha = base64::engine::general_purpose::STANDARD.encode(hash.finalize());
     if total != asset.size || sha != asset.sha512 {
         let _ = std::fs::remove_file(&path);
-        return Err("the download doesn't match the release".into());
+        return Err(crate::i18n::t("app.updateMismatch").into());
     }
     Ok(path)
 }
@@ -436,39 +436,43 @@ mod imp {
     }
 
     pub fn install(zip: &Path) -> Result<(), String> {
-        let app = bundle().ok_or("not running from an app bundle")?;
-        let parent = app.parent().ok_or("no folder")?.to_path_buf();
+        use crate::i18n::{t, tf};
+
+        let app = bundle().ok_or_else(|| t("app.updateNoBundle"))?;
+        let parent = app.parent().ok_or_else(|| t("app.updateNoFolder"))?.to_path_buf();
         // Unpacked next to the app, so the swap is a rename on one disk.
         let staging = parent.join(".sentry-studio-update");
         let _ = std::fs::remove_dir_all(&staging);
-        std::fs::create_dir(&staging).map_err(|e| format!("can't write to {}: {e}", parent.display()))?;
+        std::fs::create_dir(&staging).map_err(|e| {
+            tf("app.updateWriteFailed", &[("folder", &parent.to_string_lossy()), ("error", &e.to_string())])
+        })?;
         let fail = |e: String| {
             let _ = std::fs::remove_dir_all(&staging);
             Err(e)
         };
         let unpacked = Command::new("/usr/bin/ditto").arg("-x").arg("-k").arg(zip).arg(&staging).status().is_ok_and(|s| s.success());
         if !unpacked {
-            return fail("couldn't unpack the update".into());
+            return fail(t("app.updateUnpackFailed").into());
         }
         let Some(new_app) = std::fs::read_dir(&staging).ok().into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "app"))
         else {
-            return fail("the update has no app in it".into());
+            return fail(t("app.updateMissingApp").into());
         };
         // A signed app only takes an update signed by the same team.
         if let Some(team_now) = team(&app) {
             let valid = Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&new_app).status().is_ok_and(|s| s.success());
             if !valid || team(&new_app).as_deref() != Some(team_now.as_str()) {
-                return fail("the update isn't signed by the same developer".into());
+                return fail(t("app.updateWrongDeveloper").into());
             }
         }
         let old = parent.join(".sentry-studio-previous.app");
         let _ = std::fs::remove_dir_all(&old);
         if let Err(e) = std::fs::rename(&app, &old) {
-            return fail(format!("can't replace the app: {e}"));
+            return fail(tf("app.updateReplaceFailed", &[("error", &e.to_string())]));
         }
         if let Err(e) = std::fs::rename(&new_app, &app) {
             let _ = std::fs::rename(&old, &app);
-            return fail(format!("can't replace the app: {e}"));
+            return fail(tf("app.updateReplaceFailed", &[("error", &e.to_string())]));
         }
         // Once this process has quit: tidy up and open the new version.
         let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; rm -rf "$2" "$3"; /usr/bin/open "$4""#;
@@ -527,7 +531,7 @@ mod imp {
         // (unsigned test builds take any that matches the release's hash).
         let app_signed = std::env::current_exe().ok().and_then(|e| signer(&e)).is_some();
         if app_signed && !signer(installer).is_some_and(|n| PUBLISHERS.contains(&n.as_str())) {
-            return Err("the update isn't signed by Sentry Six".into());
+            return Err(crate::i18n::t("app.updateWrongPublisher").into());
         }
         // As electron-updater runs it: silently, starting the app after.
         std::process::Command::new(installer)
@@ -570,8 +574,8 @@ mod imp {
         match status.code() {
             Some(0) => {}
             // pkexec: the password prompt was dismissed or refused.
-            Some(126) | Some(127) => return Err("the password prompt was cancelled".into()),
-            _ => return Err(format!("the package didn't install ({status})")),
+            Some(126) | Some(127) => return Err(crate::i18n::t("app.updateAuthCancelled").into()),
+            _ => return Err(crate::i18n::tf("app.updatePackageFailed", &[("status", &status.to_string())])),
         }
         let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/sentry-studio"#;
         Command::new("/bin/sh")

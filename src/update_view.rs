@@ -72,7 +72,11 @@ fn notes(notes: &[Note]) -> Element<'_, Message> {
         list = list.push(entry);
     }
     // Long changelogs scroll inside the dialog.
-    container(scrollable(list).height(Length::Shrink).style(theme::thin_scroll)).max_height(380).into()
+    // Let the notes use what remains after the error, progress and action buttons.
+    scrollable(container(list).padding(iced::Padding { right: 12.0, ..iced::Padding::ZERO }))
+        .height(Length::Fill)
+        .style(theme::thin_scroll)
+        .into()
 }
 
 fn progress_bar<'a>(fraction: f32) -> Element<'a, Message> {
@@ -104,10 +108,11 @@ fn frame<'a>(title: String, glyph: Element<'a, Message>, body: Element<'a, Messa
     let dialog = container(column![
         container(header).padding([16, 20]).style(theme::modal_header),
         container(space().height(1)).width(Length::Fill).style(theme::subtle_line),
-        container(body).padding(20).max_height(460),
+        container(body).padding(20),
         container(footer).padding([16, 20]).width(Length::Fill).style(theme::modal_footer),
     ])
     .width(460)
+    .max_height(590)
     .clip(true)
     .style(theme::modal_top);
     let backdrop = mouse_area(container(crate::measured(dialog)).center(Length::Fill).style(theme::backdrop));
@@ -146,6 +151,7 @@ pub fn view(dialog: &Dialog, downloaded: u64) -> Element<'_, Message> {
                 .style(theme::danger_button)
                 .on_press(Message::UpdateOpen(url.clone()));
             let footer = row![space().width(Length::Fill), download].into();
+            let body = scrollable(body).height(Length::Shrink).style(theme::thin_scroll);
             return frame(t("app.updateCritical").to_string(), crate::svg_icon(DOWNLOAD_SVG, 20.0, theme::ERROR), body.into(), footer, None);
         }
         Dialog::Offer(o) | Dialog::Downloading(o) | Dialog::Installing(o) => (o, None),

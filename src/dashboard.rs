@@ -278,30 +278,43 @@ pub fn time_of_day(secs_of_day: i64, h24: bool) -> String {
     if h24 {
         format!("{h:02}:{m:02}:{s:02}")
     } else {
-        format!("{}:{m:02}:{s:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h >= 12 { "PM" } else { "AM" })
+        crate::i18n::time_12h(h as u32, &format!(":{m:02}:{s:02}"), false)
     }
 }
 
 pub fn compact<'a, M: 'a>(d: Dash<'_>) -> Element<'a, M> {
+    // The preview and saved overlay must use the same design at any scale.
+    compact_bar(d, false)
+}
+
+pub fn compact_player<'a, M: 'a>(d: Dash<'_>) -> Element<'a, M> {
+    compact_bar(d, true)
+}
+
+fn compact_bar<'a, M: 'a>(d: Dash<'_>, player: bool) -> Element<'a, M> {
     let icons = icons();
-    let sc = d.scale;
+    // The player gives even a narrow tile 50 px of height. Below 260 px
+    // put the mode and timestamp under the gauges to keep them legible.
+    let tiny = player && d.scale < 0.40;
+    let sc = if tiny { 0.46 } else { d.scale };
     let (label, value) = fit_sizes(&d);
     let (lsc, vsc) = (sc * label, sc * value);
+    // On a narrow camera tile use the same gear letters as Pulse. The
+    // extra room lets the unit and recording time stay legible.
+    let small = player && sc < 0.55;
+    let small_text = if player { 8.0 } else { 0.0 };
     let icon_px = 28.0 * vsc;
     let gap = || Space::new().width(Length::Fill);
 
     let Some(sei) = d.telemetry else {
-        // Parked: gauges hidden, PARKED next to the time.
-        return row![
-            gap(),
-            text(crate::i18n::t("app.parked")).size(20.0 * vsc).font(theme::bold(theme::INTER)).color(Color::WHITE),
-            text(d.time).size(15.0 * lsc).font(theme::medium(theme::INTER)).color(theme::TEXT_SECONDARY),
-            gap(),
-        ]
-        .spacing(16.0 * sc)
-        .align_y(Alignment::Center)
-        .height(Length::Fill)
-        .into();
+        let parked = text(crate::i18n::t("app.parked")).size(if small { 13.0 } else { 20.0 * vsc }).font(theme::bold(theme::INTER)).color(Color::WHITE);
+        let time = text(d.time).size(if small { 11.0 } else { 15.0 * lsc }).font(theme::medium(theme::INTER)).color(theme::TEXT_SECONDARY);
+        let readout: Element<'a, M> = if small {
+            column![parked, time].spacing(2).align_x(Alignment::Center).into()
+        } else {
+            row![parked, time].spacing(16.0 * sc).align_y(Alignment::Center).into()
+        };
+        return container(readout).center(Length::Fill).into();
     };
 
     let autopilot_on = matches!(sei.autopilot_state, 1 | 2);
@@ -322,21 +335,24 @@ pub fn compact<'a, M: 'a>(d: Dash<'_>) -> Element<'a, M> {
             .style(move |_, _| svg::Style { color: Some(color) })
     };
 
-    let gear = text(gear_label(sei.gear_state))
+    let gear = text(if small { gear_letter(sei.gear_state) } else { gear_label(sei.gear_state) })
         .size(22.0 * vsc)
         .font(theme::semibold(theme::INTER))
         .color(if autopilot_on { BLUE } else { Color::WHITE })
         .center();
     let speed_box = column![
         text(format!("{speed}")).size(21.0 * vsc).font(theme::bold(theme::INTER)).color(Color::WHITE),
-        text(crate::i18n::t(if d.metric { "ui.dashboard.kmh" } else { "ui.dashboard.mph" })).size(11.0 * lsc).font(theme::medium(theme::INTER)).color(theme::TEXT_MUTED),
+        text(crate::i18n::t(if d.metric { "ui.dashboard.kmh" } else { "ui.dashboard.mph" }))
+            .size((11.0 * lsc).max(small_text))
+            .font(theme::medium(theme::INTER))
+            .color(theme::TEXT_MUTED),
     ]
     .align_x(Alignment::Center)
     .spacing(2.0 * sc)
-    .width(65.0 * sc * label.max(value));
+    .width((65.0 * sc * label.max(value)).max(small_text * 3.0));
     let autopilot_box = column![
-        text(autopilot_label(sei.autopilot_state)).size(20.0 * vsc).color(if autopilot_on { BLUE } else { theme::TEXT_MUTED }),
-        text(d.time).size(12.0 * lsc).font(theme::medium(theme::INTER)).color(theme::TEXT_SECONDARY),
+        text(autopilot_label(sei.autopilot_state)).size((20.0 * vsc).max(small_text)).color(if autopilot_on { BLUE } else { theme::TEXT_MUTED }),
+        text(d.time).size((12.0 * lsc).max(small_text)).font(theme::medium(theme::INTER)).color(theme::TEXT_SECONDARY),
     ]
     .align_x(Alignment::Center)
     .spacing(2.0 * sc);
@@ -358,6 +374,15 @@ pub fn compact<'a, M: 'a>(d: Dash<'_>) -> Element<'a, M> {
     });
     let brake = image(if sei.brake_applied { icons.brake_on.clone() } else { icons.brake_off.clone() }).width(icon_px).height(icon_px);
     let accel = accel_view(d.accel, accel_pct, &icons.white, icon_px);
+
+    if tiny {
+        let gauges = row![
+            gap(), brake, gap(), gear, gap(), blinker(&icons.blink_left, sei.blinker_on_left),
+            gap(), speed_box, gap(), blinker(&icons.blink_right, sei.blinker_on_right), gap(), wheel, gap(), accel, gap(),
+        ]
+        .align_y(Alignment::Center);
+        return container(column![gauges, autopilot_box].align_x(Alignment::Center)).center(Length::Fill).into();
+    }
 
     row![
         gap(),
@@ -385,13 +410,10 @@ pub fn compact<'a, M: 'a>(d: Dash<'_>) -> Element<'a, M> {
 
 /// The export's Label and Value Size, made smaller together where the
 /// compact dashboard's row would no longer fit its 650 x 76 bar (as earlier
-/// versions' editor capped each item to its place). Playback's (1, 1) is
-/// left as it is.
+/// versions' editor capped each item to its place). Long translations
+/// can also need the extra room at the default size.
 fn fit_sizes(d: &Dash<'_>) -> (f32, f32) {
     let (l, v) = (d.label, d.value);
-    if l == 1.0 && v == 1.0 {
-        return (l, v);
-    }
     // Roughly: Inter is about 0.6 of its size wide a character, and a line
     // 1.3 of its size high.
     let chars = |s: &str| s.chars().count() as f32 * 0.6;
@@ -507,6 +529,18 @@ impl<M> canvas::Program<M> for GForceMeter {
     }
 }
 
+/// Clockwise, in 45-degree steps. Use the same labels on the dial and readout.
+const COMPASS_POINTS: [&str; 8] = [
+    "ui.dashboard.north",
+    "ui.dashboard.northEast",
+    "ui.dashboard.east",
+    "ui.dashboard.southEast",
+    "ui.dashboard.south",
+    "ui.dashboard.southWest",
+    "ui.dashboard.west",
+    "ui.dashboard.northWest",
+];
+
 /// The heading compass: ring, N/E/S/W, ticks, and a red-and-white needle
 /// turned to the heading.
 struct Compass {
@@ -523,10 +557,15 @@ impl<M> canvas::Program<M> for Compass {
         let white = |a: f32| Color { a, ..Color::WHITE };
         frame.fill(&Path::circle(p(30.0, 30.0), 28.0 * k), Color::from_rgba(0.0, 0.0, 0.0, 0.3));
         frame.stroke(&Path::circle(p(30.0, 30.0), 28.0 * k), Stroke::default().with_width(1.0).with_color(white(0.1)));
-        for (label, x, y, size, alpha, bold) in [("N", 30.0, 10.0, 8.0, 0.6, true), ("S", 30.0, 56.0, 7.0, 0.3, false), ("W", 7.0, 33.0, 7.0, 0.3, false), ("E", 53.0, 33.0, 7.0, 0.3, false)] {
+        for (point, x, y, size, alpha, bold) in [
+            (0, 30.0, 10.0, 8.0, 0.6, true),
+            (2, 53.0, 33.0, 7.0, 0.3, false),
+            (4, 30.0, 56.0, 7.0, 0.3, false),
+            (6, 7.0, 33.0, 7.0, 0.3, false),
+        ] {
             // SVG text sits on its baseline; canvas text is placed by its middle.
             frame.fill_text(Text {
-                content: label.into(),
+                content: crate::i18n::t(COMPASS_POINTS[point]).into(),
                 position: p(x, y - size * 0.35),
                 color: white(alpha),
                 size: (size * k).into(),
@@ -594,8 +633,8 @@ pub fn full<'a, M: Clone + 'a>(d: Dash<'_>, f: Full<'_, M>) -> Element<'a, M> {
     let time = || text(d.time.clone()).size(14).font(theme::medium(theme::INTER)).color(theme::TEXT_SECONDARY).wrapping(text::Wrapping::None);
     // Narrower than it floats (docked in the sidebar): the time moves up
     // beside the gear, so the wheel, blinkers and speed keep the row, and
-    // below 330 px the wheel steps aside too.
-    let narrow = f.width < 440.0;
+    // below 360 px the wheel steps aside too.
+    let narrow = f.width < 480.0;
     // The drawer's chevron, turned over while the drawer is open.
     let chevron = svg(svg::Handle::from_memory(CHEVRON_SVG.as_bytes()))
         .width(16)
@@ -618,17 +657,14 @@ pub fn full<'a, M: Clone + 'a>(d: Dash<'_>, f: Full<'_, M>) -> Element<'a, M> {
     });
 
     let Some(sei) = d.telemetry else {
-        // Parked: gauges hidden, PARKED with the time.
+        let parked = text(crate::i18n::t("app.parked")).size(20).font(theme::bold(theme::INTER)).color(Color::WHITE).center();
+        let readout: Element<'a, M> = if narrow {
+            column![parked, time()].spacing(6).align_x(Alignment::Center).into()
+        } else {
+            row![parked, time()].spacing(16).align_y(Alignment::Center).into()
+        };
         let mut body = column![
-            row![
-                Space::new().width(Length::Fill),
-                text(crate::i18n::t("app.parked")).size(20).font(theme::bold(theme::INTER)).color(Color::WHITE),
-                time(),
-                Space::new().width(Length::Fill),
-            ]
-            .spacing(16)
-            .align_y(Alignment::Center)
-            .height(Length::Fill),
+            container(readout).center(Length::Fill),
             hairline(),
             toggle,
         ];
@@ -653,6 +689,7 @@ pub fn full<'a, M: Clone + 'a>(d: Dash<'_>, f: Full<'_, M>) -> Element<'a, M> {
         .width(60)
         .height(60)
         .rotation(Radians(d.steering.to_radians()));
+    let wheel_width = (f.width * 0.25).clamp(70.0, 120.0);
     let wheel = container(container(wheel_img).style(move |_| {
         if autopilot_on {
             container::Style {
@@ -664,15 +701,23 @@ pub fn full<'a, M: Clone + 'a>(d: Dash<'_>, f: Full<'_, M>) -> Element<'a, M> {
             container::Style::default()
         }
     }))
-    .center_x((f.width * 0.25).clamp(70.0, 120.0))
+    .center_x(wheel_width)
     .center_y(Length::Fill);
 
     // Centre: blinker, gear / speed / unit / Autopilot line, blinker.
+    // Keep the pedals and both blinkers visible with long driving-mode names.
+    let show_wheel = f.width >= 360.0;
+    let left = if show_wheel { wheel_width } else { 0.0 };
+    let right = if !narrow { 110.0 } else if show_wheel { 14.0 } else { 0.0 };
+    let gap = if narrow { 6.0 } else { 10.0 };
+    let middle = (f.width - left - right - 56.0 - gap * 2.0).max(1.0);
+    let mode = autopilot_label(sei.autopilot_state);
+    let mode_size = ((middle - 56.0) / (mode.chars().count() as f32 * 0.60)).clamp(9.0, 14.0);
     let gear = text(gear_label(sei.gear_state)).size(14).font(theme::semibold(theme::INTER)).color(if autopilot_on { BLUE } else { Color::WHITE });
     let brake = image(if sei.brake_applied { icons.brake_on.clone() } else { icons.brake_off.clone() }).width(18).height(18);
     let ap_line = row![
         brake,
-        text(autopilot_label(sei.autopilot_state)).size(14).font(theme::medium(theme::INTER)).color(if autopilot_on { BLUE } else { theme::TEXT_MUTED }),
+        text(mode).size(mode_size).font(theme::medium(theme::INTER)).color(if autopilot_on { BLUE } else { theme::TEXT_MUTED }),
         accel_view(d.accel, accel_percent(sei), &icons.blue, 18.0),
     ]
     .spacing(6)
@@ -690,10 +735,9 @@ pub fn full<'a, M: Clone + 'a>(d: Dash<'_>, f: Full<'_, M>) -> Element<'a, M> {
     .spacing(2)
     .align_x(Alignment::Center);
     let centre = row![blinker(&icons.blink_left, sei.blinker_on_left), speed_box, blinker(&icons.blink_right, sei.blinker_on_right)]
-        .spacing(if narrow { 10 } else { 16 })
+        .spacing(gap)
         .align_y(Alignment::Center);
 
-    let show_wheel = f.width >= 330.0;
     let mut top = row![].align_y(Alignment::Center).height(108);
     if show_wheel {
         top = top.push(wheel);
@@ -702,10 +746,10 @@ pub fn full<'a, M: Clone + 'a>(d: Dash<'_>, f: Full<'_, M>) -> Element<'a, M> {
     if narrow {
         if show_wheel {
             // A little room on the right, across from the wheel.
-            top = top.push(Space::new().width(14));
+            top = top.push(Space::new().width(right));
         }
     } else {
-        top = top.push(container(time()).center_x(110));
+        top = top.push(container(time()).center_x(right));
     }
 
     // Instruments: G-force with its two values, then the compass.
@@ -723,7 +767,7 @@ pub fn full<'a, M: Clone + 'a>(d: Dash<'_>, f: Full<'_, M>) -> Element<'a, M> {
     let pulse = 0.9 - 0.1 * (f.t * std::f32::consts::TAU).cos();
     let gvalue = |g: f64| text(format!("{}{:.1}", if g >= 0.0 { "+" } else { "" }, g)).size(11).font(theme::semibold(theme::MONO)).color(gforce_value_color(g));
     let heading = ((sei.heading_deg % 360.0) + 360.0) % 360.0;
-    let cardinal = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][((heading / 45.0).round() as usize) % 8];
+    let cardinal = crate::i18n::t(COMPASS_POINTS[((heading / 45.0).round() as usize) % 8]);
     let instruments = row![
         canvas(GForceMeter { trail: f.trail.to_vec(), color: dot, pulse }).width(50).height(50),
         column![
@@ -803,6 +847,28 @@ mod tests {
         assert_eq!(time_of_day(0, false), "12:00:00 AM");
         assert_eq!(time_of_day(13 * 3600 + 5, false), "1:00:05 PM");
         assert_eq!(time_of_day(13 * 3600 + 5, true), "13:00:05");
+    }
+
+    #[test]
+    fn compact_player_keeps_the_timestamp_readable_in_a_six_camera_grid() {
+        let mut painter = crate::export::overlay::Painter::new().unwrap();
+        let driving = SeiMetadata { gear_state: 1, vehicle_speed_mps: 28.5, autopilot_state: 2, ..Default::default() };
+        let stamp = "2025-02-15  11:59:59 PM";
+        // A pinned front camera in a 640 px window at 115% and 100%,
+        // the transition to a single row, and the floating dashboard.
+        for width in [168.0, 196.0, 260.0, 480.0] {
+            for telemetry in [None, Some(&driving)] {
+                let dash = Dash {
+                    telemetry, time: stamp.into(), metric: true, playing: true, blink_ms: 0,
+                    scale: width / 650.0, accel: AccelMode::IconBar, steering: 0.0, label: 1.0, value: 1.0,
+                };
+                let size = iced::Size::new(width, 50.0);
+                let bar = frame(compact_player::<()>(dash)).width(width).height(size.height);
+                let b = painter.bounds_of(bar.into(), size, stamp).expect("recording time");
+                assert!((10.0..=17.0).contains(&b.height) && b.width > 80.0, "time too small or wrapped: {b:?}");
+                assert!(b.x >= 0.0 && b.y >= 0.0 && b.x + b.width <= width && b.y + b.height <= size.height, "{b:?} in {size:?}");
+            }
+        }
     }
 
     #[test]

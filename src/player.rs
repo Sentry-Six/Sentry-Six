@@ -713,7 +713,7 @@ impl Player {
                             let mut st = s.0.lock().unwrap_or_else(|e| e.into_inner());
                             st.frames.clear();
                             st.eof = true;
-                            st.error = Some(Arc::new(anyhow::anyhow!("This clip couldn't be played.")));
+                            st.error = Some(Arc::new(anyhow::anyhow!(crate::i18n::t("app.clipFailed"))));
                             s.1.notify_all();
                         }
                     })

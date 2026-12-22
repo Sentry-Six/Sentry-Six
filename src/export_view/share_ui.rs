@@ -155,7 +155,7 @@ impl App {
                 s.state = Sharing::Reserving;
                 s.copied = false;
                 let (id, hours) = (s.id, s.hours);
-                return Task::perform(off_thread_or(Err("the share stopped unexpectedly".into()), move || share::reserve(hours)), move |r| msg(ShareMsg::Reserved(id, r)));
+                return Task::perform(off_thread_or(Err(t("ui.share.interrupted").into()), move || share::reserve(hours)), move |r| msg(ShareMsg::Reserved(id, r)));
             }
             ShareMsg::Reserved(id, result) => {
                 let State::Done { output, bytes, .. } = &self.export.state else { return Task::none() };
@@ -176,7 +176,7 @@ impl App {
                 let (path, hours, sent, cancel) = (output.clone(), s.hours, s.sent.clone(), s.cancel.clone());
                 log::info!("share: uploading {:.1} MB for {} h", *bytes as f64 / 1e6, hours);
                 let upload = Task::perform(
-                    off_thread_or(Err("the share stopped unexpectedly".into()), move || share::upload(&path, hours, code.as_deref(), sent, cancel)),
+                    off_thread_or(Err(t("ui.share.interrupted").into()), move || share::upload(&path, hours, code.as_deref(), sent, cancel)),
                     move |r| msg(ShareMsg::Finished(id, r)),
                 );
                 return Task::batch([upload, tick(id)]);

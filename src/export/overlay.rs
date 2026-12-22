@@ -62,6 +62,35 @@ impl Painter {
 
 #[cfg(test)]
 impl Painter {
+    /// Measure a label or named container after layout, including zero-height labels.
+    pub fn bounds_of<M>(&mut self, element: Element<'_, M>, size: Size, name: &str) -> Option<iced::Rectangle> {
+        use iced::advanced::widget::{Id, Operation};
+        struct Find<'a> {
+            name: &'a str,
+            id: Id,
+            bounds: Option<iced::Rectangle>,
+        }
+        impl Operation for Find<'_> {
+            fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+                visit(self);
+            }
+            fn container(&mut self, id: Option<&Id>, bounds: iced::Rectangle) {
+                if id == Some(&self.id) {
+                    self.bounds = Some(bounds);
+                }
+            }
+            fn text(&mut self, _: Option<&Id>, bounds: iced::Rectangle, text: &str) {
+                if text == self.name {
+                    self.bounds = Some(bounds);
+                }
+            }
+        }
+        let mut ui = iced_runtime::UserInterface::build(element, size, iced_runtime::user_interface::Cache::default(), &mut self.renderer);
+        let mut find = Find { name, id: Id::from(name.to_owned()), bounds: None };
+        ui.operate(&self.renderer, &mut find);
+        find.bounds
+    }
+
     /// Lays `element` out at `size` and feeds it `events` (with the
     /// pointer where the last mouse move put it), returning the messages
     /// it published: for testing what a view does with clicks and drags.
@@ -285,7 +314,7 @@ impl Timestamp {
         if self.h24 {
             format!("{date} {h:02}{rest}")
         } else {
-            format!("{date} {:02}{rest} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h >= 12 { "PM" } else { "AM" })
+            format!("{date} {}", crate::i18n::time_12h(h, rest, true))
         }
     }
 

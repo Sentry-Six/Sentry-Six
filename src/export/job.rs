@@ -214,11 +214,11 @@ fn lengths(segments: &[Segment]) -> Vec<f64> {
 /// Works out sizes, codec and every output frame's source time.
 pub fn plan(req: &Request) -> Result<Plan> {
     if req.tiles.is_empty() {
-        bail!("No cameras are selected.");
+        bail!(crate::i18n::t("ui.export.noCameras"));
     }
     let (s, e) = (req.start.segment, req.end.segment);
     if s > e || e >= req.segments.len() {
-        bail!("The export range is outside this clip.");
+        bail!(crate::i18n::t("ui.export.rangeOutside"));
     }
     let segments = &req.segments[s..=e];
     let lengths = lengths(segments);
@@ -233,7 +233,7 @@ pub fn plan(req: &Request) -> Result<Plan> {
     let end_secs = req.end.secs.clamp(0.0, lengths[e - s]);
     let to = offsets[e - s] + end_secs;
     if to - from < 0.05 {
-        bail!("The export range is too short.");
+        bail!(crate::i18n::t("ui.export.exportRangeTooShort"));
     }
     let speed = if req.speed.is_finite() && req.speed > 0.0 { req.speed } else { 1.0 };
     let count = (((to - from) * FPS as f64 / speed) - 1e-9).ceil().max(1.0) as usize;
@@ -266,7 +266,7 @@ pub fn plan(req: &Request) -> Result<Plan> {
     let limit = req.format.unwrap_or(Format::Hevc).max_side();
     let full = cell_size(base, req.quality, front_only);
     let Some((cell, layout)) = super::layout::fitted(&req.tiles, full, overlays, limit) else {
-        bail!("The layout is too big to export; the most is {limit} on a side.");
+        bail!(crate::i18n::tf("ui.export.layoutTooLarge", &[("limit", &limit.to_string())]));
     };
     if cell != full {
         log::info!("export: the layout was too big for {limit} px; cameras {}x{} instead of {}x{}", cell.0, cell.1, full.0, full.1);

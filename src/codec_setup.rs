@@ -40,7 +40,7 @@ impl Extension {
 
 impl std::fmt::Display for Extension {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "No {} decoder available. See Microsoft Store ({}).", self.name(), self.product())
+        f.write_str(&tf("app.decoderUnavailable", &[("codec", self.name()), ("product", self.product())]))
     }
 }
 

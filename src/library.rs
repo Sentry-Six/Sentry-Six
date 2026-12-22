@@ -515,7 +515,7 @@ pub fn scan(root: &Path) -> Result<Vec<Collection>> {
     }
     out.sort_by_key(|c| std::cmp::Reverse(c.sort_key()));
     if out.is_empty() {
-        anyhow::bail!("no Tesla or GM footage found in {}", root.display());
+        anyhow::bail!(crate::i18n::tf("app.noFootage", &[("folder", &root.to_string_lossy())]));
     }
     Ok(out)
 }
@@ -549,7 +549,9 @@ fn scan_recent(recent: &Path, out: &mut Vec<Collection>) {
 /// The collection's one-minute segments, oldest first.
 pub fn load_segments(c: &Collection) -> Result<Vec<Segment>> {
     let mut by_start: BTreeMap<LocalSecs, BTreeMap<Camera, PathBuf>> = BTreeMap::new();
-    for e in std::fs::read_dir(&c.dir).with_context(|| format!("listing {}", c.dir.display()))? {
+    let entries = std::fs::read_dir(&c.dir)
+        .with_context(|| crate::i18n::tf("app.listFolderFailed", &[("folder", &c.dir.to_string_lossy())]))?;
+    for e in entries {
         let Ok(e) = e else { continue };
         let Ok(name) = e.file_name().into_string() else { continue };
         let day = gm_clip_name(&name).map(|c| c.2).or_else(|| name.get(..10).map(str::to_string));

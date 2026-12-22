@@ -210,7 +210,8 @@ impl<M> canvas::Program<M> for Panel<'_> {
         }
         let speed = m.vehicle_speed_mps.abs() * if d.metric { 3.6 } else { 2.236_936_292_054_402 };
         label(&mut f, format!("{}", speed.round()), (255.0, 28.5), 47.0 * value.min(1.06), Color::WHITE, Center, true);
-        label(&mut f, if d.metric { "km/h" } else { "mph" }, (255.0, 57.8), 12.0 * small, white(0.8), Center, false);
+        let unit = t(if d.metric { "ui.dashboard.kmh" } else { "ui.dashboard.mph" });
+        label(&mut f, unit.to_lowercase(), (255.0, 57.8), 12.0 * small, white(0.8), Center, false);
 
         let chip = pill(367.5, 17.0, 115.0, 28.0, 14.0);
         f.fill(&chip, if active { Color { a: 0.22, ..BLUE } } else { white(0.06) });

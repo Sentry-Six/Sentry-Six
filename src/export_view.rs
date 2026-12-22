@@ -761,7 +761,7 @@ impl App {
         self.export.preview_started = Some(Instant::now());
         self.export.preview_again = false;
         Task::perform(
-            off_thread_or(Err("The preview stopped unexpectedly.".to_string()), move || job::preview(&request, at, width, with_pieces).map_err(|e| format!("{e:#}"))),
+            off_thread_or(Err(t("ui.export.previewStopped").to_string()), move || job::preview(&request, at, width, with_pieces).map_err(|e| format!("{e:#}"))),
             |r| wrap(ExportMsg::Preview(Arc::new(r))),
         )
     }
@@ -1411,7 +1411,7 @@ impl App {
                     return self.notify(t("ui.export.exportRangeTooShort").to_string(), true);
                 }
                 self.export.state = State::Choosing;
-                let mut dialog = rfd::AsyncFileDialog::new().set_title("Save Tesla Export").set_file_name(self.export_filename(start)).add_filter("MP4", &["mp4"]);
+                let mut dialog = rfd::AsyncFileDialog::new().set_title(t("ui.export.saveDialog")).set_file_name(self.export_filename(start)).add_filter("MP4", &["mp4"]);
                 if let Some(dir) = self.settings.last_export_folder.as_ref().filter(|d| d.is_dir()) {
                     dialog = dialog.set_directory(dir);
                 }
@@ -1490,7 +1490,7 @@ impl App {
                 self.export.eta = None;
                 let (done, total, cancel) = (self.export.done.clone(), self.export.total.clone(), self.export.cancel.clone());
                 // Planning reads every minute's index: off the UI thread too.
-                let work = off_thread_or(Err("The export stopped unexpectedly.".to_string()), move || {
+                let work = off_thread_or(Err(t("ui.export.exportStopped").to_string()), move || {
                     job::run(&request, &cancel, |p| {
                         if let job::Progress::Frames { done: d, total: n } = p {
                             total.store(n, Ordering::Relaxed);
@@ -1718,10 +1718,11 @@ impl App {
         .spacing(10)
         .align_y(Alignment::Center);
         const WIDE: f32 = 520.0;
-        // The export as the preview drew it, with a play button on it.
+        let height = self.window_size.unwrap_or(crate::INITIAL_WINDOW_SIZE).height;
+        // Leave space for file details, sharing and the footer in a short window.
         let look: Element<'a, Message> = match &self.export.preview {
             Some(Ok(Shown { handle, size, .. })) => {
-                let h = (WIDE * size.1 as f32 / size.0.max(1) as f32).min(300.0);
+                let h = (WIDE * size.1 as f32 / size.0.max(1) as f32).min((height - 340.0).clamp(72.0, 300.0));
                 let play = button(container(svg_icon(PLAY_SVG, 22.0, theme::TEXT)).center(56))
                     .padding(0)
                     .style(|_, status| {
@@ -1746,7 +1747,10 @@ impl App {
         let facts = format!("{:.1} MB  ·  {}  ·  {}", bytes as f64 / 1e6, clock(length), format.label());
         let body = column![
             container(look).center_x(Length::Fill),
-            column![text(name).size(13).font(theme::semibold(theme::INTER)), text(facts).size(11).color(theme::TEXT_SECONDARY)].spacing(3),
+            column![
+                text(name).size(13).font(theme::semibold(theme::INTER)).wrapping(text::Wrapping::WordOrGlyph),
+                text(facts).size(11).color(theme::TEXT_SECONDARY),
+            ].spacing(3),
             self.share_block(bytes, length, format, quality),
         ]
         .spacing(14);
@@ -1761,7 +1765,8 @@ impl App {
         let dialog = container(column![
             container(header).padding([16, 20]).style(theme::modal_header),
             container(space().height(1)).width(Length::Fill).style(theme::subtle_line),
-            container(body).padding(20),
+            container(iced::widget::scrollable(container(body).padding(20)).height(Length::Shrink).style(theme::thin_scroll))
+                .max_height((height - 145.0).max(1.0)),
             container(footer).padding([16, 20]).width(Length::Fill).style(theme::modal_footer),
         ])
         .width(WIDE + 40.0)
@@ -1771,7 +1776,7 @@ impl App {
     }
 
     /// The editor's timeline: play the preview, and scrub through the range.
-    fn editor_timeline(&self) -> Element<'_, Message> {
+    fn editor_timeline(&self, width: f32) -> Element<'_, Message> {
         let Some((a, b)) = self.export_range_secs().filter(|(a, b)| b > a) else { return space().height(0).into() };
         let here = self.player.position();
         let pos = self.export.at.unwrap_or(if (a..=b).contains(&here) { here } else { a }).clamp(a, b);
@@ -1806,11 +1811,18 @@ impl App {
         let play = crate::glass(container(theme::icon(if self.export.playing { theme::icon::PAUSE } else { theme::icon::PLAY }, 26.0)).center(28), [6, 8], 12.0)
             .on_press_maybe(enabled.then_some(wrap(ExportMsg::PlayPreview)));
         let timeline: Element<'_, Message> = crate::timeline::Timeline::new(b - a, pos - a, move |t| wrap(ExportMsg::Seek(a + t))).on_release(wrap(ExportMsg::SeekDone)).into();
-        row![time, row![skip(theme::icon::SKIP_BACK, -skip_secs), play, skip(theme::icon::SKIP_FORWARD, skip_secs)].spacing(6).align_y(Alignment::Center), timeline]
-            .spacing(14)
-            .align_y(Alignment::Center)
-            .height(44)
-            .into()
+        let controls = row![skip(theme::icon::SKIP_BACK, -skip_secs), play, skip(theme::icon::SKIP_FORWARD, skip_secs)]
+            .spacing(6)
+            .align_y(Alignment::Center);
+        if width < 360.0 {
+            column![row![time, timeline].spacing(8).align_y(Alignment::Center), controls]
+                .spacing(6)
+                .align_x(Alignment::Center)
+                .width(Length::Fill)
+                .into()
+        } else {
+            row![time, controls, timeline].spacing(14).align_y(Alignment::Center).height(44).into()
+        }
     }
 
     /// While the editor plays: the cameras' real video from playback's
@@ -1962,13 +1974,13 @@ impl App {
         layers
     }
 
-    /// The preview of the export, with its size, format and range under it.
-    /// It shows the canvas the pieces can be moved on, the frame (the box
-    /// around them, which is what's exported) drawn on it.
-    fn preview_block(&self, (a, b): (f64, f64), secs: f64, speed: f64, multi: bool, used: Format, (wide, tall): (f32, f32)) -> Element<'_, Message> {
+    /// The canvas and its drag targets share the space left after the labels
+    /// and controls have been laid out in the selected language.
+    fn preview_frame(&self, bounds: iced::Size) -> Element<'_, Message> {
         use iced::widget::pin;
+        let (wide, tall) = (bounds.width.max(1.0), bounds.height.max(1.0));
         let e = &self.export;
-        let frame: Element<'_, Message> = match &e.preview {
+        match &e.preview {
             Some(Ok(shown)) => {
                 let (l, items) = self.movables();
                 let view = l.view();
@@ -2030,6 +2042,8 @@ impl App {
                 }
                 // The canvas: a faint sheet around the frame.
                 container(layers)
+                    .id("export-preview-canvas")
+                    .clip(true)
                     .style(|_| container::Style {
                         background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.03))),
                         border: Border { color: Color::from_rgba(1.0, 1.0, 1.0, 0.12), width: 1.0, radius: 4.0.into() },
@@ -2044,7 +2058,12 @@ impl App {
                 };
                 container(text(words).size(11).color(theme::TEXT_MUTED)).center_x(wide).center_y(tall * 0.6).style(card_style(false)).into()
             }
-        };
+        }
+    }
+
+    fn preview_block(&self, (a, b): (f64, f64), secs: f64, speed: f64, multi: bool, used: Format, wide: f32) -> Element<'_, Message> {
+        let e = &self.export;
+        let frame = iced::widget::responsive(move |size| container(self.preview_frame(size)).center(Length::Fill).into());
         // Size, format and file size; the range and its length.
         let (w, h) = match &e.preview {
             Some(Ok(shown)) => shown.full,
@@ -2057,14 +2076,15 @@ impl App {
             facts.insert(0, format!("{w} × {h}"));
         }
         let length = if e.timelapse { format!("{} → {}", clock(secs), clock(secs / speed)) } else { clock(secs) };
-        let caption = row![
-            text(facts.join("  ·  ")).size(11).font(theme::medium(theme::INTER)).color(theme::TEXT_SECONDARY),
-            space().width(Length::Fill),
-            text(format!("{} – {}  ·  {length}", clock(a), clock(b))).size(11).font(theme::MONO).color(theme::TEXT_SECONDARY),
-        ]
-        .align_y(Alignment::Center);
-        let mut block = column![container(frame).center_x(Length::Fill), caption].spacing(8);
-        if e.preview.as_ref().is_some_and(|p| p.is_ok()) {
+        let details = text(facts.join("  ·  ")).size(11).font(theme::medium(theme::INTER)).color(theme::TEXT_SECONDARY);
+        let times = text(format!("{} – {}  ·  {length}", clock(a), clock(b))).size(11).font(theme::MONO).color(theme::TEXT_SECONDARY);
+        let caption: Element<'_, Message> = if wide < 420.0 {
+            column![details, times].spacing(3).into()
+        } else {
+            row![details, space().width(Length::Fill), times].spacing(6).align_y(Alignment::Center).into()
+        };
+        let mut block = column![frame, caption].spacing(8);
+        if !e.running() && e.preview.as_ref().is_some_and(|p| p.is_ok()) {
             block = block.push(text(t("ui.export.previewDragHint")).size(10).color(theme::TEXT_MUTED));
         }
         block.into()
@@ -2091,14 +2111,20 @@ impl App {
         let available = self.available_cameras();
         let chosen = self.export_cameras();
         let shown: Vec<Camera> = self.settings.camera_order.iter().copied().filter(|c| available.contains(c)).collect();
+        let window = self.window_size.unwrap_or(iced::Size::new(1280.0, 820.0));
+        let narrow = window.width < 850.0;
+        let side = if window.width >= 1100.0 { 380.0 } else if narrow { 286.0 } else { 320.0 };
         let mut cams = Column::new().spacing(8);
-        for chunk in shown.chunks(3) {
+        let camera_columns = if side >= 360.0 && shown.iter().all(|c| c.label().split_whitespace().all(|word| word.chars().count() <= 9)) { 3 } else { 2 };
+        for chunk in shown.chunks(camera_columns) {
             let mut r = row![].spacing(8);
             for &c in chunk {
                 let on = chosen.contains(&c);
-                // All the same height, one line or two ("Right Repeater").
-                let label = row![check(on), text(c.label()).size(12).font(theme::medium(theme::INTER))].spacing(7).align_y(Alignment::Center);
-                r = r.push(option_card(container(label).height(32).align_y(Alignment::Center), on, (!busy).then_some(wrap(ExportMsg::Camera(c)))));
+                let name = text(c.label()).size(12).font(theme::medium(theme::INTER))
+                    .shaping(text::Shaping::Advanced)
+                    .wrapping(text::Wrapping::WordOrGlyph);
+                let label = row![check(on), name].spacing(7).align_y(Alignment::Center);
+                r = r.push(option_card(container(label).center_y(34), on, (!busy).then_some(wrap(ExportMsg::Camera(c)))));
             }
             cams = cams.push(r);
         }
@@ -2109,17 +2135,25 @@ impl App {
         // Quality, with each camera's size.
         let multi = !(chosen.len() == 1 && chosen[0] == Camera::Front);
         let base = if multi { e.side_size.or(e.front_size).unwrap_or((1448, 938)) } else { e.front_size.unwrap_or((2896, 1876)) };
-        let mut qualities = row![].spacing(8);
-        for q in [Quality::Mobile, Quality::Medium, Quality::High, Quality::Max] {
-            let (w, h) = job::cell_size(base, q, !multi);
-            let on = e.quality == q;
-            qualities = qualities.push(option_card(
-                column![text(quality_label(q)).size(12).font(theme::semibold(theme::INTER)), text(format!("{w}×{h}")).size(10).color(theme::TEXT_MUTED)].spacing(2),
-                on,
-                (!busy).then_some(wrap(ExportMsg::Quality(q))),
-            ));
+        let levels = [Quality::Mobile, Quality::Medium, Quality::High, Quality::Max];
+        let columns = if side >= 360.0 && levels.iter().all(|&q| quality_label(q).chars().count() <= 8) { 4 } else { 2 };
+        let mut quality = Column::new().spacing(8);
+        for chunk in levels.chunks(columns) {
+            let mut choices = row![].spacing(8);
+            for &q in chunk {
+                let (w, h) = job::cell_size(base, q, !multi);
+                let on = e.quality == q;
+                choices = choices.push(option_card(
+                    column![
+                        text(quality_label(q)).size(12).font(theme::semibold(theme::INTER)).wrapping(text::Wrapping::WordOrGlyph),
+                        text(format!("{w}×{h}")).size(10).color(theme::TEXT_MUTED),
+                    ].spacing(2),
+                    on,
+                    (!busy).then_some(wrap(ExportMsg::Quality(q))),
+                ));
+            }
+            quality = quality.push(choices);
         }
-        let mut quality = column![qualities].spacing(8);
         // Format: each one's size at this quality, greyed out when this
         // computer has no encoder for it or the frame is too big for it.
         let used = self.export_format();
@@ -2157,7 +2191,7 @@ impl App {
                 column![
                     text(f.label()).size(12).font(theme::semibold(theme::INTER)).color(if usable { theme::TEXT } else { dim }),
                     size,
-                    text(note).size(10).color(if usable { theme::TEXT_MUTED } else { dim }),
+                    text(note).size(10).wrapping(text::Wrapping::WordOrGlyph).color(if usable { theme::TEXT_MUTED } else { dim }),
                 ]
                 .spacing(2),
                 used == f,
@@ -2229,7 +2263,10 @@ impl App {
         if e.dashboard {
             let styles: Vec<String> = DashStyle::ALL.iter().map(|d| t(d.label_key()).to_string()).collect();
             let style = DashStyle::ALL.iter().position(|d| *d == e.dash_style).unwrap_or(0);
-            overlays = overlays.push(sub(labelled(t("ui.export.style"), "", segmented(styles, style, !busy, ExportMsg::DashStyle))));
+            overlays = overlays.push(sub(column![
+                text(t("ui.export.style")).size(12).font(theme::medium(theme::INTER)),
+                segmented(styles, style, !busy, ExportMsg::DashStyle),
+            ].spacing(6).into()));
             if e.dash_style == DashStyle::TeslaMobile {
                 // Bottom or Top puts both bars back across the cameras.
                 let bars = vec![t("ui.export.bottom").to_string(), t("ui.export.top").to_string()];
@@ -2395,25 +2432,26 @@ impl App {
         }
         let cam_labels: Vec<String> = available.iter().map(|c| c.label().to_string()).collect();
         let cam_index = available.iter().position(|c| *c == e.zone_camera).unwrap_or(0);
-        // "Add Blur Zone: pick the camera, then draw the area", with the
-        // camera and the button side by side.
-        privacy = privacy.push(labelled(
-            t("ui.export.addBlurZone"),
-            t("ui.export.blurZonePick"),
-            row![
-                select(cam_labels, cam_index, !busy, ExportMsg::ZoneCameraMenu, ExportMsg::ZoneCamera),
-                secondary(t("ui.export.addZone"), (!busy && available.contains(&e.zone_camera)).then_some(wrap(ExportMsg::AddZone))),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .into(),
-        ));
+        // The camera picker and button can need the whole width in translation.
+        let zone_controls = row![
+            select(cam_labels, cam_index, !busy, ExportMsg::ZoneCameraMenu, ExportMsg::ZoneCamera),
+            secondary(t("ui.export.addZone"), (!busy && available.contains(&e.zone_camera)).then_some(wrap(ExportMsg::AddZone))),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .wrap()
+        .vertical_spacing(6);
+        privacy = privacy.push(column![
+            text(t("ui.export.addBlurZone")).size(12).font(theme::medium(theme::INTER)),
+            text(t("ui.export.blurZonePick")).size(10).color(theme::TEXT_MUTED),
+            zone_controls,
+        ].spacing(6));
         for (i, z) in e.zones.iter().enumerate() {
             privacy = privacy.push(
                 container(
                     row![
                         text(format!("{} · {}", z.camera.label(), z.points.len())).size(12).width(Length::Fill),
-                        secondary("Edit", (!busy).then_some(wrap(ExportMsg::EditZone(i)))),
+                        secondary(t("ui.export.editZone"), (!busy).then_some(wrap(ExportMsg::EditZone(i)))),
                         button(container(text("×").size(16)).center(Length::Fill)).width(26).height(26).padding(0).style(theme::modal_close).on_press_maybe((!busy).then_some(wrap(ExportMsg::RemoveZone(i)))),
                     ]
                     .spacing(8)
@@ -2431,10 +2469,13 @@ impl App {
         // The editor: the canvas (the preview, sized to the window) with
         // its timeline on the left, the settings in folding cards on the
         // right, Export (or its progress) top right.
-        let window = self.window_size.unwrap_or(iced::Size::new(1280.0, 820.0));
-        let side = if window.width >= 1100.0 { 380.0 } else { 320.0 };
-        let canvas_w = (window.width - 48.0 - 40.0 - side - 20.0).max(320.0);
-        let canvas_h = (window.height - 48.0 - 62.0 - 40.0 - 30.0 - 22.0 - 48.0 - 36.0).max(180.0);
+        // The interactive preview must use the same dimensions as the visible
+        // canvas or its drag targets can extend underneath the settings pane.
+        let margin = if narrow { 12.0 } else { 24.0 };
+        let inset = if narrow { 12.0 } else { 20.0 };
+        let canvas_w = (window.width - 2.0 * margin - 3.0 * inset - side).max(1.0);
+        let stacked_action = (busy && e.confirm_cancel && window.width < 1100.0)
+            || (narrow && (busy || matches!(e.state, State::Failed(_))));
         let folded = e.folded;
         let card = move |f: Fold, title: String, body: Element<'static, Message>| -> Element<'static, Message> {
             let open = folded & f as u8 == 0;
@@ -2473,12 +2514,12 @@ impl App {
         .height(Length::Fill);
         // The preview in the middle of the canvas, the timeline at its foot.
         let canvas = column![
-            container(self.preview_block((a, b), secs, speed, multi, used, (canvas_w, canvas_h))).width(Length::Fill).height(Length::Fill).center_y(Length::Fill),
-            self.editor_timeline()
+            self.preview_block((a, b), secs, speed, multi, used, canvas_w),
+            self.editor_timeline(canvas_w)
         ]
         .spacing(12)
         .width(Length::Fill);
-        let body = row![container(canvas).width(Length::Fill).height(Length::Fill), sidebar].spacing(20).padding(20).height(Length::Fill);
+        let body = row![container(canvas).width(Length::Fill).height(Length::Fill), sidebar].spacing(inset).padding(inset).height(Length::Fill);
 
         // Top right: Export, or the export's progress, or why it failed.
         let action: Element<'_, Message> = match &e.state {
@@ -2493,7 +2534,8 @@ impl App {
                     tf("ui.export.exportingPercent", &[("percent", &format!("{}", (frac * 100.0).floor() as u32))])
                 };
                 if let Some(l) = left {
-                    words = format!("{words}  ·  {} left", clock(l));
+                    let remaining = tf("ui.export.timeLeft", &[("time", &clock(l))]);
+                    words = format!("{words}  ·  {remaining}");
                 }
                 let buttons: Element<'_, Message> = if e.confirm_cancel {
                     row![
@@ -2510,13 +2552,16 @@ impl App {
                 } else {
                     secondary(t("ui.export.cancel"), Some(wrap(ExportMsg::Cancel)))
                 };
-                row![column![text(words).size(11).color(theme::TEXT_SECONDARY), progress_bar(frac)].spacing(6).width(260), buttons]
-                    .spacing(12)
-                    .align_y(Alignment::Center)
-                    .into()
+                let progress = column![text(words).size(11).color(theme::TEXT_SECONDARY), progress_bar(frac)].spacing(6);
+                if stacked_action && e.confirm_cancel {
+                    column![progress, buttons].spacing(8).align_x(Alignment::End).into()
+                } else {
+                    row![progress.width(260), buttons].spacing(12).align_y(Alignment::Center).into()
+                }
             }
             State::Failed(message) => row![
-                text(message.clone()).size(11).color(theme::ERROR).width(Length::Fixed(360.0)),
+                text(message.clone()).size(11).color(theme::ERROR).wrapping(text::Wrapping::WordOrGlyph)
+                    .width(if stacked_action { Length::Fill } else { Length::Fixed(360.0) }),
                 primary(t("ui.export.exportBtn"), Some(wrap(ExportMsg::Start))),
             ]
             .spacing(12)
@@ -2524,15 +2569,20 @@ impl App {
             .into(),
             _ => primary(t("ui.export.exportBtn"), (!busy && !chosen.is_empty() && secs >= 0.1).then_some(wrap(ExportMsg::Start))),
         };
-        let header = row![
+        let title = row![
             svg_icon(DOWNLOAD_SVG, 18.0, theme::ACCENT),
             text(t("ui.export.title")).size(15).font(theme::semibold(theme::INTER)),
             space().width(Length::Fill),
-            action,
-            button(container(text("×").size(18)).center(Length::Fill)).width(28).height(28).padding(0).style(theme::modal_close).on_press(wrap(ExportMsg::Close)),
         ]
         .spacing(12)
         .align_y(Alignment::Center);
+        let close = button(container(text("×").size(18)).center(Length::Fill))
+            .width(28).height(28).padding(0).style(theme::modal_close).on_press(wrap(ExportMsg::Close));
+        let header: Element<'_, Message> = if stacked_action {
+            column![title.push(close), action].spacing(8).align_x(Alignment::End).into()
+        } else {
+            title.push(action).push(close).into()
+        };
         let dialog = container(column![
             container(header).padding([14, 20]).style(theme::modal_header),
             container(space().height(1)).width(Length::Fill).style(theme::subtle_line),
@@ -2543,7 +2593,7 @@ impl App {
         .clip(true)
         .style(theme::modal_editor);
         // Over the whole window (Escape or × closes it).
-        opaque(container(measured(dialog)).padding(24).width(Length::Fill).height(Length::Fill).style(theme::backdrop))
+        opaque(container(measured(dialog)).padding(margin).width(Length::Fill).height(Length::Fill).style(theme::backdrop))
     }
 }
 
@@ -2568,9 +2618,9 @@ fn select<'a>(labels: Vec<String>, current: usize, enabled: bool, menu: ExportMs
 
 fn reveal_label() -> String {
     if cfg!(target_os = "macos") {
-        "Show in Finder".into()
+        t("ui.export.showFinder").into()
     } else {
-        "Show in folder".into()
+        t("ui.export.showFolder").into()
     }
 }
 
@@ -2977,7 +3027,7 @@ fn segmented<'a>(labels: Vec<String>, current: usize, enabled: bool, choose: fn(
         let on = i == current;
         r = r.push(
             button(text(label).size(11).font(if on { theme::semibold(theme::INTER) } else { theme::INTER }))
-                .padding([3, 8])
+                .padding([3, 6])
                 .style(move |_, status| {
                     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
                     button::Style {
@@ -2996,7 +3046,7 @@ fn segmented<'a>(labels: Vec<String>, current: usize, enabled: bool, choose: fn(
                 .on_press_maybe((enabled && !on).then_some(wrap(choose(i)))),
         );
     }
-    container(r)
+    container(r.wrap().vertical_spacing(4))
         .padding(2)
         .style(|_| container::Style {
             background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.25))),
@@ -3551,18 +3601,22 @@ mod tests {
         const WIDE: f32 = 720.0;
         fn view(a: &crate::App) -> iced::Element<'_, crate::Message> {
             let (a0, b0) = a.export_range_secs().unwrap();
-            a.preview_block((a0, b0), b0 - a0, 1.0, true, super::Format::H264, (WIDE, 600.0))
+            a.preview_block((a0, b0), b0 - a0, 1.0, true, super::Format::H264, WIDE)
         }
         let update = |a: &mut crate::App, m: crate::Message| {
             if let crate::Message::Export(e) = m {
                 let _ = a.export_update(e);
             }
         };
-        let scale = WIDE / app.movables().0.view().w;
+        // The centred canvas moves with the translated captions. Press the
+        // displayed controls at their actual screen coordinates.
+        let mut painter = crate::export::overlay::Painter::new().unwrap();
+        let bounds = painter.bounds_of(view(&app), iced::Size::new(WIDE, 700.0), "export-preview-canvas").unwrap();
+        assert!(bounds.width > 0.0 && bounds.height > 0.0 && bounds.y + bounds.height <= 700.0);
+        let scale = bounds.width / app.movables().0.view().w;
         let find = |a: &crate::App, what: super::Dragged| a.movables().1.into_iter().find(|m| m.what == what).unwrap().rect;
         use iced::mouse::{Button, Event as M};
-        let at = |x: f32, y: f32| iced::Event::Mouse(M::CursorMoved { position: iced::Point::new(x, y) });
-        let mut painter = crate::export::overlay::Painter::new().unwrap();
+        let at = |x: f32, y: f32| iced::Event::Mouse(M::CursorMoved { position: iced::Point::new(bounds.x + x, bounds.y + y) });
         // The dashboard, 10 moves of 8 px up and left in one press.
         let r = find(&app, super::Dragged::Dashboard);
         let (cx, cy) = ((r.x + r.width / 2.0) * scale, (r.y + r.height / 2.0) * scale);

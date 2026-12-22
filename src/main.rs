@@ -489,6 +489,7 @@ const INITIAL_WINDOW_SIZE: Size = Size::new(1440.0, 900.0);
 const SIDEBAR_PADDING: f32 = 10.0;
 const COLLAPSED_BROWSER_SIZE: f32 = 44.0;
 const MAP_SIZE: f32 = 260.0;
+const MIN_MAP_SIZE: f32 = 88.0; // two 32 px controls, their gap and margins
 /// The controls bar height: floating panels stay above it.
 const CONTROLS_HEIGHT: f32 = 60.0;
 /// Zoom: 1x-4x in 0.25x wheel steps; double-clicking a grid
@@ -875,7 +876,7 @@ impl App {
                 // Collected only now, once a place to save it was chosen: the
                 // same report the support chat uploads (names in paths removed).
                 let snap = self.diagnostics_snapshot();
-                let failed = Err("the report stopped".to_string());
+                let failed = Err(i18n::t("app.reportStopped").to_string());
                 return Task::perform(
                     off_thread_or(failed, move || std::fs::write(&path, diagnostics::report(&snap)).map_err(|e| e.to_string())),
                     Message::DiagnosticsSaved,
@@ -936,7 +937,7 @@ impl App {
             Message::MapDrag(dx, dy) => {
                 self.map_offset += iced::Vector::new(dx, dy);
                 if let Some(rect) = self.map_rect() {
-                    let anchor = self.map_anchor();
+                    let anchor = self.map_home();
                     let unclamped = Rectangle { x: anchor.x + self.map_offset.x, y: anchor.y + self.map_offset.y, ..rect };
                     self.map_offset += iced::Vector::new(rect.x - unclamped.x, rect.y - unclamped.y);
                 }
@@ -1215,8 +1216,8 @@ impl App {
                         return self.chat_update(support_view::ChatMsg::Toggle);
                     }
                     Change::SaveDiagnostics => {
-                        let name = format!("Sentry Studio diagnostics {}.txt", chrono::Local::now().format("%Y-%m-%d %H-%M"));
-                        let dialog = rfd::AsyncFileDialog::new().set_title(i18n::t("ui.settings.saveDiagnostics")).set_file_name(name).add_filter("Text", &["txt"]);
+                        let name = format!("{} {}.txt", i18n::t("app.diagnosticFile"), chrono::Local::now().format("%Y-%m-%d %H-%M"));
+                        let dialog = rfd::AsyncFileDialog::new().set_title(i18n::t("ui.settings.saveDiagnostics")).set_file_name(name).add_filter(i18n::t("app.textFiles"), &["txt"]);
                         return Task::perform(async move { dialog.save_file().await.map(|f| f.path().to_path_buf()) }, Message::DiagnosticsPicked);
                     }
                     Change::ViewChangelog => {
@@ -1363,7 +1364,7 @@ impl App {
                 let asset = offer.asset.clone();
                 self.update = Some(update_view::Dialog::Downloading(offer));
                 return Task::perform(
-                    off_thread_or(Err("the download stopped".into()), move || update::download(&asset, &progress)),
+                    off_thread_or(Err(i18n::t("app.updateDownloadStopped").into()), move || update::download(&asset, &progress)),
                     Message::UpdateDownloaded,
                 );
             }
@@ -1374,7 +1375,10 @@ impl App {
                         self.update = Some(update_view::Dialog::Installing(offer));
                         // Settings are saved as they change, so nothing is
                         // lost when the app quits for the install.
-                        return Task::perform(off_thread_or(Err("the install stopped".into()), move || update::install(&file)), Message::UpdateInstalled);
+                        return Task::perform(
+                            off_thread_or(Err(i18n::t("app.updateInstallStopped").into()), move || update::install(&file)),
+                            Message::UpdateInstalled,
+                        );
                     }
                     Err(e) => {
                         log::warn!(target: "update", "download failed: {e}");
@@ -1862,12 +1866,24 @@ impl App {
         }
     }
 
+    /// Keep the floating controls clear of the expanded Clips / Drives panel.
+    fn floating_left(&self) -> f32 {
+        if self.panel_open { PANEL_X + self.browser_width() + 8.0 } else { 0.0 }
+    }
+
     fn dash_size(&self) -> Size {
-        match self.settings.dashboard_layout {
+        let mut size = match self.settings.dashboard_layout {
             DashboardLayout::Default => dashboard::full_size(self.dash_details),
             DashboardLayout::Compact => dashboard::COMPACT_FLOATING,
             DashboardLayout::Pulse => pulse::SIZE,
+        };
+        if let Some(window) = self.window_size {
+            size.width = size.width.min((window.width - self.floating_left() - 8.0).max(1.0));
+            if self.settings.dashboard_layout == DashboardLayout::Pulse {
+                size.height = pulse::height(size.width);
+            }
         }
+        size
     }
 
     /// Place the full panel at top right and the two overlays at the
@@ -1880,13 +1896,23 @@ impl App {
             let size = self.dash_size();
             Some(iced::Point::new(tile.x + (tile.width - size.width) / 2.0, tile.y + tile.height - size.height - 8.0))
         } else {
-            Some(iced::Point::new(window.width - 20.0 - dashboard::full_size(false).width, 20.0))
+            let size = self.dash_size();
+            let top = if self.map_visible() {
+                (window.height - CONTROLS_HEIGHT - size.height - MIN_MAP_SIZE - 8.0).clamp(0.0, 20.0)
+            } else {
+                20.0
+            };
+            Some(iced::Point::new(window.width - 20.0 - size.width, top))
         }
     }
 
     /// The floating dashboard (any style not fixed to the camera),
     /// in window coordinates, kept on screen above the controls.
     fn floating_dash_rect(&self) -> Option<Rectangle> {
+        self.floating_dash_at(self.dash_offset)
+    }
+
+    fn floating_dash_at(&self, offset: iced::Vector) -> Option<Rectangle> {
         let s = &self.settings;
         if s.dock_playback_panels || !self.dashboard_visible() || s.dashboard_fixed() {
             return None;
@@ -1896,9 +1922,12 @@ impl App {
         let size = self.dash_size();
         let max_x = (window.width - size.width).max(0.0);
         let max_y = (window.height - CONTROLS_HEIGHT - size.height).max(0.0);
+        let y = (anchor.y + offset.y).clamp(0.0, max_y);
+        let below = self.panel_size.is_some_and(|p| y >= PANEL_Y + p.height + 8.0);
+        let left = if below { 0.0 } else { self.floating_left().min(max_x) };
         Some(Rectangle {
-            x: (anchor.x + self.dash_offset.x).clamp(0.0, max_x),
-            y: (anchor.y + self.dash_offset.y).clamp(0.0, max_y),
+            x: (anchor.x + offset.x).clamp(left, max_x),
+            y,
             width: size.width,
             height: size.height,
         })
@@ -1927,7 +1956,7 @@ impl App {
             return container(self.pulse_view(1.0, None)).width(size.width).height(size.height).into();
         }
         let body: Element<'_, Message> = if self.settings.dashboard_layout == DashboardLayout::Compact {
-            dashboard::compact(self.dash((size.width / dashboard::COMPACT_FLOATING.width * 0.74).min(0.74)))
+            dashboard::compact_player(self.dash((size.width / dashboard::COMPACT_FLOATING.width * 0.74).min(0.74)))
         } else {
             dashboard::full(
                 self.dash(1.0),
@@ -1962,19 +1991,41 @@ impl App {
         self.settings.map_enabled && self.player.has_media() && !self.gm()
     }
 
-    /// The map's starting place: 20 px from the top, 380 px from the left.
-    fn map_anchor(&self) -> iced::Point {
-        iced::Point::new(380.0, 20.0)
+    /// Prefer the usual spot beside the dashboard, then the larger gap
+    /// above or below it. Dragging one panel should not move the other.
+    fn map_home(&self) -> Rectangle {
+        let window = self.window_size.unwrap_or(INITIAL_WINDOW_SIZE);
+        // The collapsed browser still has an expand button on the left.
+        let left = self.floating_left().max(70.0);
+        let mut right = window.width;
+        let mut bottom = window.height - CONTROLS_HEIGHT;
+        let mut top = 0.0;
+        if let Some(dash) = self.floating_dash_at(iced::Vector::ZERO) {
+            let beside = dash.x - left - 8.0;
+            let above = dash.y - 8.0;
+            let below = bottom - dash.y - dash.height - 8.0;
+            if beside >= MAP_SIZE.min(above.max(below)) {
+                right = dash.x - 8.0;
+            } else if below >= above {
+                top = dash.y + dash.height + 8.0;
+            } else {
+                bottom = dash.y - 8.0;
+            }
+        }
+        let size = MAP_SIZE.min(right - left).min(bottom - top).max(MIN_MAP_SIZE);
+        let x = 380.0_f32.min(right - size).max(left);
+        let y = 20.0_f32.min(bottom - size).max(top);
+        Rectangle { x, y, width: size, height: size }
     }
 
-    /// The map panel (260 px square), kept on screen above the controls.
+    /// The floating map, kept on screen above the controls.
     fn map_rect(&self) -> Option<Rectangle> {
         if self.settings.dock_playback_panels || !self.map_visible() {
             return None;
         }
         let window = self.window_size?;
-        let anchor = self.map_anchor();
-        let size = MAP_SIZE;
+        let anchor = self.map_home();
+        let size = anchor.width;
         Some(Rectangle {
             x: (anchor.x + self.map_offset.x).clamp(0.0, (window.width - size).max(0.0)),
             y: (anchor.y + self.map_offset.y).clamp(0.0, (window.height - CONTROLS_HEIGHT - size).max(0.0)),
@@ -2116,6 +2167,7 @@ impl App {
             iced::widget::canvas(view).width(inner.width).height(inner.height),
         ];
         let attribution = self.tiles.index().map(|i| i.attribution).unwrap_or_default();
+        let control_bottom = if attribution.is_empty() { 10.0 } else if size.width < 120.0 { 38.0 } else { 30.0 };
         if !attribution.is_empty() {
             // Opens the credits' page, as the links in earlier versions did.
             let credit = mouse_area(container(text(attribution).size(8).center().color(iced::Color { a: 0.75, ..iced::Color::WHITE })).padding([1, 4]).style(theme::map_credit))
@@ -2133,9 +2185,9 @@ impl App {
             );
         }
         if self.map_hover {
-            if !self.settings.dock_playback_panels {
+            if !self.settings.dock_playback_panels && size.width >= 140.0 {
                 layers = layers.push(
-                    container(container(text(i18n::t("ui.map.hint")).size(10)).padding([4, 8]).style(theme::map_hint))
+                    container(container(text(i18n::t("ui.map.hint")).size(10).center()).padding([4, 8]).style(theme::map_hint))
                         .width(Length::Fill)
                         .padding(Padding { top: 8.0, ..Padding::ZERO })
                         .align_x(Horizontal::Center),
@@ -2169,7 +2221,7 @@ impl App {
                 container(row![compass, recenter].spacing(4))
                     .width(Length::Fill)
                     .height(Length::Fill)
-                    .padding(Padding { right: 10.0, bottom: 10.0, ..Padding::ZERO })
+                    .padding(Padding { right: 10.0, bottom: control_bottom, ..Padding::ZERO })
                     .align_x(Horizontal::Right)
                     .align_y(Vertical::Bottom),
             );
@@ -2358,7 +2410,8 @@ impl App {
         let window_width = self.window_size.unwrap_or(INITIAL_WINDOW_SIZE).width;
         // Split the space inside the gutters between the dock and three camera tiles.
         let tile_width = (window_width - SIDEBAR_PADDING - 8.0 * video::MARGIN) / 4.0;
-        (tile_width + SIDEBAR_PADDING).clamp(0.0, window_width)
+        // Leave room for the date picker and the translated tab names at small sizes.
+        (tile_width + SIDEBAR_PADDING).max(270.0).min(window_width * 0.5)
     }
 
     /// The docked sidebar is on screen: docked, and not collapsed (which
@@ -2372,7 +2425,10 @@ impl App {
         if self.settings.dock_playback_panels {
             (self.sidebar_width() - SIDEBAR_PADDING).max(0.0)
         } else {
-            drive_list::BROWSER_WIDTH
+            // Leave room for a usable dashboard beside the floating browser,
+            // including at 115% UI scale.
+            let w = self.window_size.unwrap_or(INITIAL_WINDOW_SIZE).width;
+            (w - PANEL_X - 260.0 - 16.0).clamp(260.0, drive_list::BROWSER_WIDTH)
         }
     }
 
@@ -2399,7 +2455,8 @@ impl App {
             if let Some(map) = map {
                 panels = panels.push(map);
             }
-            let max_height = inner_height * 0.60;
+            // Keep the list usable even with the dashboard and map docked.
+            let max_height = (inner_height * 0.60).min((inner_height - 250.0).max(120.0));
             sidebar = sidebar.push(
                 container(
                     scrollable(panels)
@@ -2433,12 +2490,17 @@ impl App {
         } else if self.root.is_none() && !self.scanning && !self.privacy_pending() {
             let prompt = column![
                 icon(theme::icon::FOLDER, 48.0).color(theme::TEXT_MUTED),
-                text(i18n::t("ui.dropOverlay.message")).size(14),
+                text(i18n::t("ui.dropOverlay.message")).size(14).center(),
                 button(text(i18n::t("ui.dropOverlay.chooseFolder")).size(12)).padding([6, 14]).style(theme::secondary_button).on_press(Message::OpenFolder),
             ]
             .spacing(12)
             .align_x(Alignment::Center);
-            stage = stage.push(mouse_area(container(prompt).center(Length::Fill).style(theme::overlay(0.55))).on_press(Message::OpenFolder));
+            // Centre the prompt in the space left by the floating Clips panel.
+            let left = if self.panel_open && !docked { PANEL_X + self.browser_width() } else { 0.0 };
+            let area = container(prompt).padding(Padding { left: left + 12.0, right: 12.0, ..Padding::ZERO })
+                .center(Length::Fill)
+                .style(theme::overlay(0.55));
+            stage = stage.push(mouse_area(area).on_press(Message::OpenFolder));
         }
         // Under a dialog the panel steps aside: the dialog frosts the video,
         // but iced can't frost the panel's text, which would show through.
@@ -2722,11 +2784,12 @@ impl App {
         ]
         .spacing(2);
         let header = container(
-            row![
-                column![title, text(subtitle).size(11).color(theme::TEXT_MUTED), date_row].spacing(6).width(Length::Fill),
-                actions
+            column![
+                row![title, space().width(Length::Fill), actions].align_y(Alignment::Center),
+                text(subtitle).size(11).color(theme::TEXT_MUTED).wrapping(text::Wrapping::WordOrGlyph),
+                date_row,
             ]
-            .spacing(10),
+            .spacing(6),
         )
         .padding([14, 16])
         .width(Length::Fill)
@@ -2794,7 +2857,7 @@ impl App {
                 if let Some(e) = &self.drives_error {
                     c = c.push(container(text(e).size(11).color(theme::ERROR)).padding([8, 14]));
                 }
-                c.into()
+                scrollable(c).height(Length::Shrink).style(theme::thin_scroll).into()
             }
             // A TAG filter that matches none of them.
             Tab::Drives if self.drive_shown.is_empty() => placeholder(i18n::t("app.noDrivesMatch")),
@@ -2929,6 +2992,7 @@ impl App {
     // ---------------------------------------------------------------------
 
     fn camera_grid(&self) -> Element<'_, Message> {
+        let map = self.map_rect().filter(|_| !self.dialog_open() && self.map_base().is_some());
         let tile = |slot: usize| -> Element<'_, Message> {
             let camera = self.camera_at(slot);
             // The player's tile for this camera (its tiles follow GRID).
@@ -2991,12 +3055,17 @@ impl App {
                 height: 24.0,
             });
             let dialog = self.dialog_rect();
-            let under_glass = |r: Rectangle| glass.is_some_and(|g| g.rect.intersects(&r)) || dialog.is_some_and(|d| d.intersects(&r));
+            let under_glass = |r: Rectangle| {
+                glass.is_some_and(|g| g.rect.intersects(&r))
+                    || glass2.is_some_and(|g| g.rect.intersects(&r))
+                    || map.is_some_and(|m| m.intersects(&r))
+            };
             let under_panel = label_rect.is_some_and(under_glass);
             let label = self.camera_label(camera);
             let mut labels = column![].spacing(4);
             if !label.is_empty() {
-                labels = labels.push(container(text(label).size(11).font(bold(INTER))).padding([4, 8]).style(theme::tile_label));
+                let label = text(label).size(11).font(bold(INTER)).wrapping(text::Wrapping::WordOrGlyph);
+                labels = labels.push(container(label).padding([4, 8]).style(theme::tile_label));
             }
             if let Some(e) = self.player.slot_error(idx) {
                 #[cfg(windows)]
@@ -3019,14 +3088,16 @@ impl App {
                     container(text(if self.player.has_media() && !self.camera_label(camera).is_empty() { i18n::t("app.noCamera") } else { "" }).size(12).color(theme::TEXT_MUTED)).center(Length::Fill),
                 );
             }
-            if !under_panel {
+            // An empty grid sits behind the folder prompt. Its camera names
+            // can run into the prompt as translated text wraps.
+            if !under_panel && (self.root.is_some() || self.player.has_media()) {
                 layers = layers.push(container(labels).padding(8));
             }
             if let Some((rect, tile)) = dash_rect.filter(|(r, _)| !dialog.is_some_and(|d| d.intersects(r))) {
                 let panel = if self.settings.dashboard_layout == DashboardLayout::Pulse {
                     self.dashboard_panel(rect.size())
                 } else {
-                    let dash = dashboard::compact(self.dash((tile.width / 650.0).clamp(0.55, 1.0)));
+                    let dash = dashboard::compact_player(self.dash((rect.width / 650.0).min(1.0)));
                     dashboard::frame(dash).width(rect.width).height(rect.height).into()
                 };
                 layers = layers.push(
@@ -3116,25 +3187,16 @@ impl App {
         let total = self.player.total().max(0.001);
         let position = self.scrub.unwrap_or_else(|| self.player.position()).min(total);
 
-        let time = container(
-            row![
-                text(hms(position)).font(MONO).size(13),
-                text("/").font(MONO).size(13).color(theme::TEXT_MUTED),
-                // Not shown while the minutes' lengths are still coming in:
-                // it would keep changing.
-                text(if !has_media {
-                    hms(0.0)
-                } else if self.player.total_known() {
-                    hms(total)
-                } else {
-                    "–:––".to_string()
-                })
-                .font(MONO)
-                .size(13),
-            ]
-            .spacing(4),
-        )
-        .padding([6, 12])
+        let narrow = self.window_size.unwrap_or(INITIAL_WINDOW_SIZE).width < 780.0;
+        // Hide the changing total until all segment lengths are known.
+        let duration = if !has_media { hms(0.0) } else if self.player.total_known() { hms(total) } else { "–:––".to_string() };
+        let elapsed = text(hms(position)).font(MONO);
+        let duration = text(duration).font(MONO);
+        let time = if narrow {
+            container(column![elapsed.size(11), duration.size(11).color(theme::TEXT_MUTED)].align_x(Alignment::End)).padding([4, 6])
+        } else {
+            container(row![elapsed.size(13), text("/").font(MONO).size(13).color(theme::TEXT_MUTED), duration.size(13)].spacing(4)).padding([6, 12])
+        }
         .style(theme::time_pill);
 
         let speed: Element<'_, Message> = if native_menu::AVAILABLE {
@@ -3205,7 +3267,7 @@ impl App {
         // Export: Start and End markers at the playhead, and the dialog
         // (with the progress on the button while an export runs).
         let marker = |label: &'static str, hover: &'static str, press: Message| {
-            theme::tip(glass(text(label).size(11).font(semibold(INTER)), [7, 10], 10.0).on_press_maybe(has_media.then_some(press)), i18n::t(hover), Top)
+            theme::tip(glass(text(label).size(11).font(semibold(INTER)), [7, if narrow { 6 } else { 10 }], 10.0).on_press_maybe(has_media.then_some(press)), i18n::t(hover), Top)
         };
         let export_face: Element<'_, Message> = match self.export.fraction() {
             Some(f) => text(format!("{}%", (f * 100.0).floor() as u32)).size(11).font(semibold(INTER)).color(theme::ACCENT).into(),
@@ -3238,11 +3300,11 @@ impl App {
         let gear = theme::tip(glass(container(icon(theme::icon::SETTINGS, 20.0)).center(24), 6, 10.0).on_press(Message::OpenSettings), i18n::t("ui.playback.settings"), Top);
         let bar = container(
             row![time, speed, playback, timeline, export_controls, chat, gear]
-                .spacing(14)
+                .spacing(if narrow { 5 } else { 14 })
                 .align_y(Alignment::Center),
         )
         .height(60)
-        .padding([0, 20])
+        .padding([0, if narrow { 8 } else { 20 }])
         .center_y(60)
         .width(Length::Fill)
         .style(theme::control_bar);
@@ -3429,6 +3491,41 @@ fn hms(t: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_windows_keep_dialog_actions_and_update_errors_visible() {
+        let mut painter = export::overlay::Painter::new().unwrap();
+        let settings = settings::Settings::default();
+        let keys = shortcuts::Shortcuts::new(&settings.keybinds);
+        let ui = settings_view::Ui::default();
+        let offer = update::Offer {
+            version: "2026.52.2".into(),
+            notes: vec![update::Note {
+                version: "2026.52.2".into(),
+                date: "2026-12-21".into(),
+                title: "New features".into(),
+                changes: vec![("fix".into(), "A long changelog entry".into()); 40],
+            }],
+            asset: update::Asset { url: String::new(), file: String::new(), sha512: String::new(), size: 100 },
+            how: update::How::InApp,
+            page: String::new(),
+        };
+        let reason = i18n::t("app.updateWrongPublisher");
+        let error = i18n::tf("app.updateFailed", &[("error", reason)]);
+        let failure = update_view::Dialog::Failed(offer, reason.into());
+        // 640 × 480 at Studio's 115% scale, and an ordinary short window.
+        for size in [Size::new(556.0, 417.0), Size::new(800.0, 600.0)] {
+            let mut visible = |view, label: &str| {
+                let b = painter.bounds_of(view, size, label).unwrap_or_else(|| panic!("missing {label}"));
+                assert!(b.width >= 12.0 && b.height >= 12.0 && b.x >= 0.0 && b.y >= 0.0
+                    && b.x + b.width <= size.width + 0.5 && b.y + b.height <= size.height + 0.5, "{label}: {b:?} in {size:?}");
+            };
+            visible(settings_view::view(&settings, &ui, &keys, Message::SettingsSized), i18n::t("ui.settings.done"));
+            visible(welcome::view(10.0), i18n::t("welcomeScreen.acceptButton"));
+            visible(update_view::view(&failure, 0), &error);
+            visible(update_view::view(&failure, 0), i18n::t("app.updateNow"));
+        }
+    }
 
     /// Exercise the player decoder and GPU video shader, including a
     /// backwards seek. Run alone with SENTRY_DIALOG_CLIPS and an isolated

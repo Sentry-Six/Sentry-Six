@@ -4,9 +4,10 @@
 //! the app.
 //!
 //! Server text is shown as text only, with a small Markdown subset
-//! (paragraphs, lists, bold, code). The chat's words are English, as in
-//! earlier versions of Sentry Studio (the notice is legal wording).
+//! (paragraphs, lists, bold, code). Translate the controls and notices,
+//! leaving messages from the user and the service in their original language.
 
+use crate::i18n::{t, tf};
 use crate::support::{self, ApiError, ChatMessage, Conversation, FileRequest, Reply, Reset, Status};
 use crate::theme;
 use crate::{off_thread, off_thread_or, App, Message};
@@ -22,7 +23,7 @@ const POLL: std::time::Duration = std::time::Duration::from_secs(2);
 pub enum FileState {
     Approving,
     Denying,
-    Approved(String),
+    Approved { name: String, size: u64 },
     Denied,
     /// What went wrong, and the decision to retry (if any).
     Failed(String, Option<bool>),
@@ -95,6 +96,11 @@ fn wrap(m: ChatMsg) -> Message {
     Message::Chat(m)
 }
 
+fn confirmed_new_chat(answer: rfd::MessageDialogResult, delete_label: &str) -> bool {
+    matches!(answer, rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes)
+        || matches!(&answer, rfd::MessageDialogResult::Custom(label) if label == delete_label)
+}
+
 impl App {
     fn chat_persist(&mut self) {
         self.settings.support_chat = self.chat.conversation.as_ref().map(|c| crate::settings::SavedChat {
@@ -158,7 +164,7 @@ impl App {
     fn chat_fetch(&self) -> Task<Message> {
         let Some(c) = self.chat.conversation.clone() else { return Task::none() };
         let gen = self.chat.poll_gen;
-        let failed = Err(ApiError { message: "The request stopped".into(), status: 0, code: None });
+        let failed = Err(ApiError { message: t("ui.support.requestStopped").into(), status: 0, code: None });
         Task::perform(off_thread_or(failed, move || support::fetch(&c)), move |r| wrap(ChatMsg::Polled(gen, r)))
     }
 
@@ -214,7 +220,7 @@ impl App {
                     return Task::none();
                 }
                 if c.conversation.is_none() && !c.disclosure_accepted {
-                    c.error = Some("Please confirm the AI Support notice before sending.".into());
+                    c.error = Some(t("ui.support.confirmNotice").into());
                     return Task::none();
                 }
                 let client_id = match &c.pending {
@@ -230,7 +236,7 @@ impl App {
                 c.composer = text_editor::Content::new();
                 let conversation = c.conversation.clone();
                 let (id, text) = (client_id.clone(), content.clone());
-                let failed = Err(ApiError { message: "The request stopped".into(), status: 0, code: None });
+                let failed = Err(ApiError { message: t("ui.support.requestStopped").into(), status: 0, code: None });
                 log::info!(target: "app", "support chat: message sent");
                 return Task::perform(
                     off_thread_or(failed, move || match conversation {
@@ -255,7 +261,7 @@ impl App {
                         log::warn!(target: "app", "support chat: sending failed: {}", e.message);
                         self.chat.messages.retain(|m| m.id != client_id);
                         self.chat.status = Some(Status::Idle);
-                        if !self.chat_reset_on(&e, "This support conversation is no longer available. Confirm the notice to start a new chat.") {
+                        if !self.chat_reset_on(&e, t("ui.support.unavailable")) {
                             self.chat.error = Some(e.message);
                         }
                         self.chat.composer = text_editor::Content::with_text(&content);
@@ -277,7 +283,7 @@ impl App {
                         return self.chat_apply(reply);
                     }
                     Err(e) => {
-                        if !self.chat_reset_on(&e, "This saved support conversation is no longer available. Start a new chat to continue.") {
+                        if !self.chat_reset_on(&e, t("ui.support.savedUnavailable")) {
                             if self.chat.status() == Status::Generating {
                                 // A passing failure: try again.
                                 return self.chat_poll_later();
@@ -292,23 +298,21 @@ impl App {
                 if self.chat.conversation.is_none() || self.chat.deleting {
                     return Task::none();
                 }
+                // The language can change while the native dialog is open.
+                let delete_label = t("ui.support.deleteNew");
                 let dialog = rfd::AsyncMessageDialog::new()
                     .set_level(rfd::MessageLevel::Warning)
-                    .set_title("New chat")
-                    .set_description("Delete this conversation from Sentry Six servers and start a new one? Any diagnostics approved for it are deleted too. This cannot be undone.")
-                    .set_buttons(rfd::MessageButtons::OkCancelCustom("Delete & start new".into(), "Cancel".into()));
-                return Task::perform(dialog.show(), |answer| {
-                    let yes = matches!(answer, rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes)
-                        || matches!(&answer, rfd::MessageDialogResult::Custom(label) if label == "Delete & start new");
-                    wrap(ChatMsg::ConfirmNew(yes))
-                });
+                    .set_title(t("ui.support.newChat"))
+                    .set_description(t("ui.support.deletePrompt"))
+                    .set_buttons(rfd::MessageButtons::OkCancelCustom(delete_label.into(), t("ui.clipBrowser.cancelBtn").into()));
+                return Task::perform(dialog.show(), move |answer| wrap(ChatMsg::ConfirmNew(confirmed_new_chat(answer, delete_label))));
             }
             ChatMsg::ConfirmNew(false) => {}
             ChatMsg::ConfirmNew(true) => {
                 let Some(c) = self.chat.conversation.clone() else { return Task::none() };
                 self.chat.deleting = true;
                 self.chat.poll_gen += 1;
-                let failed = Err(ApiError { message: "The request stopped".into(), status: 0, code: None });
+                let failed = Err(ApiError { message: t("ui.support.requestStopped").into(), status: 0, code: None });
                 return Task::perform(off_thread_or(failed, move || support::delete(&c)), |r| wrap(ChatMsg::Deleted(r)));
             }
             ChatMsg::Deleted(result) => {
@@ -317,10 +321,7 @@ impl App {
                     Ok(()) => self.chat_reset(None, false),
                     Err(e) if matches!(e.status, 404 | 410) => self.chat_reset(None, false),
                     Err(e) => {
-                        self.chat.error = Some(format!(
-                            "{} Deletion was not verified. Retry, or contact privacy@sentry-six.com; any server copy otherwise expires under the retention policy.",
-                            e.message
-                        ))
+                        self.chat.error = Some(tf("ui.support.deletionUnverified", &[("error", &e.message)]))
                     }
                 }
             }
@@ -335,7 +336,7 @@ impl App {
                     }
                 }
                 self.chat.files.insert((message_id.clone(), index), if approve { FileState::Approving } else { FileState::Denying });
-                let failed = Err(ApiError { message: "The request stopped".into(), status: 0, code: None });
+                let failed = Err(ApiError { message: t("ui.support.requestStopped").into(), status: 0, code: None });
                 let id = message_id.clone();
                 return Task::perform(off_thread_or(failed, move || support::decide(&c, &id, index, approve)), move |result| {
                     wrap(ChatMsg::Decided { message_id: message_id.clone(), index, approve, result })
@@ -356,13 +357,13 @@ impl App {
                         // Collected only now, after the approval was recorded.
                         let snap = self.diagnostics_snapshot();
                         log::info!(target: "app", "support chat: diagnostics approved, uploading");
-                        let failed = Err(ApiError { message: "The request stopped".into(), status: 0, code: None });
+                        let failed = Err(ApiError { message: t("ui.support.requestStopped").into(), status: 0, code: None });
                         let id = message_id.clone();
                         return Task::perform(
                             off_thread_or(failed, move || {
                                 let report = crate::diagnostics::report(&snap);
                                 if report.len() as u64 > limit {
-                                    return Err(ApiError { message: "The diagnostics are larger than this request allows".into(), status: 0, code: None });
+                                    return Err(ApiError { message: t("ui.support.tooLarge").into(), status: 0, code: None });
                                 }
                                 support::upload(&c, &id, index, &token, &report)
                             }),
@@ -370,22 +371,22 @@ impl App {
                         );
                     }
                     Err(e) => {
-                        if !self.chat_reset_on(&e, "This support conversation is no longer available. Confirm the notice to start a new chat.") {
-                            self.chat.files.insert(key, FileState::Failed(format!("{} Nothing will retry automatically.", e.message), Some(approve)));
+                        if !self.chat_reset_on(&e, t("ui.support.unavailable")) {
+                            self.chat.files.insert(key, FileState::Failed(tf("ui.support.noAutoRetry", &[("error", &e.message)]), Some(approve)));
                         }
                     }
                 }
             }
             ChatMsg::Uploaded { message_id, index, result } => match result {
                 Ok((name, size)) => {
-                    self.chat.files.insert((message_id, index), FileState::Approved(format!("{name} ({}) was shared once.", bytes(size))));
+                    self.chat.files.insert((message_id, index), FileState::Approved { name, size });
                     self.chat.status = Some(Status::Generating);
                     return self.chat_poll_later();
                 }
                 Err(e) => {
                     log::warn!(target: "app", "support chat: diagnostics upload failed: {}", e.message);
-                    if !self.chat_reset_on(&e, "This support conversation is no longer available. Confirm the notice to start a new chat.") {
-                        self.chat.files.insert((message_id, index), FileState::Failed(format!("{} Nothing will retry automatically.", e.message), Some(true)));
+                    if !self.chat_reset_on(&e, t("ui.support.unavailable")) {
+                        self.chat.files.insert((message_id, index), FileState::Failed(tf("ui.support.noAutoRetry", &[("error", &e.message)]), Some(true)));
                     }
                 }
             },
@@ -583,12 +584,12 @@ fn markdown(content: &str) -> Element<'static, Message> {
 
 fn time_of(iso: &str, h24: bool) -> String {
     chrono::DateTime::parse_from_rfc3339(iso)
-        .map(|t| t.with_timezone(&chrono::Local).format(if h24 { "%H:%M" } else { "%-I:%M %p" }).to_string())
+        .map(|t| crate::i18n::short_time(t.with_timezone(&chrono::Local), h24))
         .unwrap_or_default()
 }
 
 fn avatar(user: bool) -> Element<'static, Message> {
-    let (from, to, label) = if user { (theme::ACCENT, ACCENT_DEEP, "You") } else { (VIOLET, VIOLET_DEEP, "AI") };
+    let (from, to, label) = if user { (theme::ACCENT, ACCENT_DEEP, t("ui.support.you")) } else { (VIOLET, VIOLET_DEEP, t("ui.support.ai")) };
     container(text(label).size(11).font(theme::bold(theme::INTER)).color(Color::WHITE))
         .center(32)
         .style(move |_: &iced::Theme| container::Style { background: Some(gradient(from, to, 135.0)), border: Border { radius: 16.0.into(), ..Default::default() }, ..Default::default() })
@@ -598,29 +599,34 @@ fn avatar(user: bool) -> Element<'static, Message> {
 fn file_card<'a>(chat: &'a Chat, m: &'a ChatMessage, index: usize, r: &'a FileRequest) -> Element<'a, Message> {
     let state = chat.files.get(&(m.id.clone(), index));
     let mut col = column![
-        text("AI requests one-time access").size(12).font(theme::semibold(theme::INTER)),
-        small(if r.label.is_empty() { "Sentry Studio diagnostics" } else { &r.label }),
+        text(t("ui.support.access")).size(12).font(theme::semibold(theme::INTER)),
+        small(if r.label.is_empty() || r.label.eq_ignore_ascii_case("Sentry Studio diagnostics") {
+            t("app.diagnosticFile")
+        } else {
+            &r.label
+        }),
     ]
     .spacing(6);
     let mut facts = Column::new().spacing(2);
+    let size = bytes(r.max_bytes.min(support::DIAGNOSTIC_HARD_LIMIT));
     for (k, v) in [
-        ("File", format!("{} · max {}", r.file_name, bytes(r.max_bytes.min(support::DIAGNOSTIC_HARD_LIMIT)))),
-        ("Destination", "api.sentry-six.com · Sentry Six support servers".into()),
-        ("AI processing", "Processed by Anthropic for this answer".into()),
-        ("Retention", "Deleted within 7 days".into()),
+        (t("ui.support.file"), tf("ui.support.fileLimit", &[("size", &size), ("name", &r.file_name)])),
+        (t("ui.support.destination"), format!("api.sentry-six.com · {}", t("ui.support.servers"))),
+        (t("ui.support.aiProcessing"), t("ui.support.processedBy").into()),
+        (t("ui.support.retention"), t("ui.support.retentionLimit").into()),
     ] {
-        facts = facts.push(row![text(k).size(11).color(alpha(theme::TEXT, 0.7)).width(90), text(v).size(11).color(theme::TEXT).width(Length::Fill)].spacing(8));
+        let label = text(k).size(11).color(alpha(theme::TEXT, 0.7)).width(Length::FillPortion(2));
+        let detail = text(v).size(11).color(theme::TEXT).width(Length::FillPortion(3));
+        facts = facts.push(row![label, detail].spacing(8));
     }
-    col = col.push(facts).push(muted(
-        "Includes the app version, operating system, CPU, memory and graphics details, the video decoder, update status, app settings (folders only as the kind of drive), playback health, and recent app logs. User, volume and server names in paths are removed on this computer first. Collected and uploaded only after you approve.",
-    ));
+    col = col.push(facts).push(muted(t("ui.support.diagnosticsDetails")));
     let (id, i) = (m.id.clone(), index);
     match state {
         None => {
             if let Some(issue) = r.issue() {
                 col = col.push(text(issue).size(12).color(theme::ERROR));
             }
-            let approve = button(text("Collect & upload diagnostics once").size(12).font(theme::semibold(theme::INTER)).color(AMBER_TEXT))
+            let approve = button(text(t("ui.support.collectOnce")).size(12).font(theme::semibold(theme::INTER)).color(AMBER_TEXT))
                 .padding([8, 12])
                 .on_press_maybe(r.issue().is_none().then(|| wrap(ChatMsg::Decide { message_id: id.clone(), index: i, approve: true })))
                 .style(|_, status| button::Style {
@@ -630,16 +636,20 @@ fn file_card<'a>(chat: &'a Chat, m: &'a ChatMessage, index: usize, r: &'a FileRe
                     ..Default::default()
                 });
             // Deny moves under the first button when both don't fit.
-            col = col.push(row![approve, secondary("Deny", Some(ChatMsg::Decide { message_id: id, index: i, approve: false }))].spacing(8).wrap().vertical_spacing(8));
+            let deny = secondary(t("ui.support.deny"), Some(ChatMsg::Decide { message_id: id, index: i, approve: false }));
+            col = col.push(row![approve, deny].spacing(8).wrap().vertical_spacing(8));
         }
-        Some(FileState::Approving) => col = col.push(text("Preparing and sharing approved diagnostics…").size(12).color(AMBER_TEXT)),
-        Some(FileState::Denying) => col = col.push(text("Saving your decision…").size(12).color(AMBER_TEXT)),
-        Some(FileState::Approved(detail)) => col = col.push(text(detail.as_str()).size(12).color(theme::SUCCESS)),
-        Some(FileState::Denied) => col = col.push(muted("Denied. Nothing was collected or uploaded.")),
+        Some(FileState::Approving) => col = col.push(text(t("ui.support.preparing")).size(12).color(AMBER_TEXT)),
+        Some(FileState::Denying) => col = col.push(text(t("ui.support.saving")).size(12).color(AMBER_TEXT)),
+        Some(FileState::Approved { name, size }) => {
+            let detail = tf("ui.support.sharedOnce", &[("size", &bytes(*size)), ("name", name)]);
+            col = col.push(text(detail).size(12).color(theme::SUCCESS));
+        }
+        Some(FileState::Denied) => col = col.push(muted(t("ui.support.denied"))),
         Some(FileState::Failed(detail, retry)) => {
             col = col.push(text(detail.as_str()).size(12).color(theme::ERROR));
             if let Some(approve) = retry {
-                let label = if *approve { "Try upload again" } else { "Try deny again" };
+                let label = if *approve { t("ui.support.retryUpload") } else { t("ui.support.retryDeny") };
                 col = col.push(secondary(label, Some(ChatMsg::Decide { message_id: id, index: i, approve: *approve })));
             }
         }
@@ -671,9 +681,9 @@ fn message_row<'a>(chat: &'a Chat, m: &'a ChatMessage, h24: bool, width: f32) ->
     if m.suggest_discord {
         col = col.push(card(
             column![
-                text("Want help from a person?").size(12).font(theme::semibold(theme::INTER)),
-                muted("Join the Sentry Six Discord community. This AI conversation is not transferred; share only what you choose.").color(alpha(theme::TEXT_SECONDARY, 0.8)),
-                link("Join Discord", support::DISCORD_URL),
+                text(t("ui.support.humanHelp")).size(12).font(theme::semibold(theme::INTER)),
+                muted(t("ui.support.discordHint")).color(alpha(theme::TEXT_SECONDARY, 0.8)),
+                link(t("ui.support.joinDiscord"), support::DISCORD_URL),
             ]
             .spacing(4),
             VIOLET,
@@ -729,37 +739,36 @@ fn wide<'a>(label: &'a str, m: Option<ChatMsg>, danger: bool) -> Element<'a, Mes
 
 fn notice<'a>() -> Element<'a, Message> {
     gate(
-        "Before you chat",
+        t("ui.support.beforeChat"),
         vec![
-            small("Sentry Assistant is an online AI assistant. Your messages, the Sentry Studio version, operating system and CPU type go to Sentry Six, and Anthropic processes them to write each answer. Your public IP is used for abuse prevention.").into(),
-            muted("Chats are redacted and stored on Sentry Six servers in Canada for up to 90 days after your last message, and authorized maintainers may review them to improve support. New chat deletes the current chat.").line_height(1.5).into(),
-            muted("Diagnostics are shared only when you approve a request, and are deleted within 7 days. AI can be wrong and cannot approve refunds or warranty claims; Discord is always available for help from a person.").line_height(1.5).into(),
-            muted("Keep passwords and other secrets out of the chat.").line_height(1.5).into(),
+            small(t("ui.support.noticeService")).into(),
+            muted(t("ui.support.noticeStorage")).line_height(1.5).into(),
+            muted(t("ui.support.noticeDiagnostics")).line_height(1.5).into(),
+            muted(t("ui.support.noSecrets")).line_height(1.5).into(),
         ],
-        vec![wide("Acknowledge & continue", Some(ChatMsg::Acknowledge), false), container(link("Privacy policy", support::PRIVACY_URL)).center_x(Length::Fill).into()],
+        vec![wide(t("ui.support.acknowledge"), Some(ChatMsg::Acknowledge), false), container(link(t("welcomeScreen.privacyLink"), support::PRIVACY_URL)).center_x(Length::Fill).into()],
     )
 }
 
 fn notice_changed(chat: &Chat) -> Element<'_, Message> {
-    let mut paragraphs: Vec<Element<'_, Message>> =
-        vec![small("Your saved chat used an earlier notice, so it cannot continue. Delete it to see the current notice and start a new chat.").into()];
+    let mut paragraphs: Vec<Element<'_, Message>> = vec![small(t("ui.support.oldNotice")).into()];
     if let Some(e) = &chat.error {
         paragraphs.push(text(e.as_str()).size(12).color(theme::ERROR).into());
     }
-    let mut buttons = vec![wide("Delete old chat & continue", (!chat.deleting).then_some(ChatMsg::ConfirmNew(true)), true)];
+    let mut buttons = vec![wide(t("ui.support.deleteOld"), (!chat.deleting).then_some(ChatMsg::ConfirmNew(true)), true)];
     if chat.error.is_some() {
-        buttons.push(secondary("Forget local access without verified deletion", Some(ChatMsg::Forget)).into());
+        buttons.push(secondary(t("ui.support.forgetLocal"), Some(ChatMsg::Forget)).into());
     }
-    buttons.push(container(link("Privacy policy", support::PRIVACY_URL)).center_x(Length::Fill).into());
-    gate("AI Support privacy update", paragraphs, buttons)
+    buttons.push(container(link(t("welcomeScreen.privacyLink"), support::PRIVACY_URL)).center_x(Length::Fill).into());
+    gate(t("ui.support.privacyUpdate"), paragraphs, buttons)
 }
 
 fn welcome<'a>() -> Element<'a, Message> {
     container(
         column![
             crate::svg_icon(BOT_SVG, 40.0, alpha(theme::ACCENT, 0.8)),
-            text("What can I help with?").size(16).font(theme::semibold(theme::INTER)),
-            text("Sentry Assistant answers Sentry Studio questions from Sentry Six's public documentation, and can read a diagnostics report when you approve one.")
+            text(t("ui.support.welcome")).size(16).font(theme::semibold(theme::INTER)),
+            text(t("ui.support.intro"))
                 .size(12)
                 .line_height(1.5)
                 .center()
@@ -785,7 +794,7 @@ pub fn view<'a>(chat: &'a Chat, h24: bool, size: iced::Size) -> Element<'a, Mess
     let header = crate::tile_input::tile_input(container(
         row![
             crate::svg_icon(BOT_SVG, 18.0, theme::ACCENT),
-            text("AI Support").size(14).font(theme::semibold(theme::INTER)).color(Color::WHITE),
+            text(t("ui.support.title")).size(14).font(theme::semibold(theme::INTER)).color(Color::WHITE),
             space().width(Length::Fill),
             actions
         ]
@@ -814,22 +823,22 @@ pub fn view<'a>(chat: &'a Chat, h24: bool, size: iced::Size) -> Element<'a, Mess
         }
     }
     if !chat.gated() && chat.status() == Status::Generating {
-        let typing = container(text("Sentry Assistant is preparing a response…").size(12).font(iced::Font { style: iced::font::Style::Italic, ..theme::INTER }).color(alpha(theme::TEXT, 0.75)))
+        let typing = container(text(t("ui.support.typing")).size(12).font(iced::Font { style: iced::font::Style::Italic, ..theme::INTER }).color(alpha(theme::TEXT, 0.75)))
             .padding([10, 14])
             .style(|_: &iced::Theme| container::Style { background: Some(Background::Color(white(0.06))), border: Border { radius: 16.0.into(), ..Default::default() }, ..Default::default() });
         body = body.push(row![avatar(false), typing].spacing(10).align_y(Alignment::End));
     }
 
     let line = |c: Color| container(space().height(1)).width(Length::Fill).style(move |_: &iced::Theme| container::Style { background: Some(Background::Color(c)), ..Default::default() });
-    let mut panel = column![
-        header,
-        line(alpha(theme::ACCENT, 0.15)),
-        scrollable(container(body).padding(20)).anchor_bottom().height(Length::Fill).style(theme::thin_scroll),
-    ];
+    // Start notices at the first line even when the translation needs scrolling.
+    // Only a conversation should follow its newest message.
+    let body = scrollable(container(body).padding(20)).height(Length::Fill).style(theme::thin_scroll);
+    let body = if chat.gated() || chat.messages.is_empty() { body } else { body.anchor_bottom() };
+    let mut panel = column![header, line(alpha(theme::ACCENT, 0.15)), body];
     let status_line = if chat.status() == Status::Closed {
-        Some(("This conversation is closed. Use New chat to delete it and start again.".to_string(), theme::TEXT_SECONDARY, Color::TRANSPARENT))
+        Some((t("ui.support.closed").to_string(), theme::TEXT_SECONDARY, Color::TRANSPARENT))
     } else if chat.deleting {
-        Some(("Deleting this conversation…".to_string(), theme::ACCENT, alpha(theme::ACCENT, 0.1)))
+        Some((t("ui.support.deleting").to_string(), theme::ACCENT, alpha(theme::ACCENT, 0.1)))
     } else {
         chat.error.clone().filter(|_| !chat.gated()).map(|e| (e, theme::ERROR, alpha(theme::ERROR, 0.1)))
     };
@@ -849,7 +858,7 @@ pub fn view<'a>(chat: &'a Chat, h24: bool, size: iced::Size) -> Element<'a, Mess
     }
     if !chat.gated() {
         let locked = chat.sending || chat.status() != Status::Idle || chat.files.values().any(|f| matches!(f, FileState::Approving | FileState::Denying));
-        let placeholder = if chat.status() == Status::Generating { "Waiting for Sentry Assistant…" } else { "Ask about Sentry Studio…" };
+        let placeholder = if chat.status() == Status::Generating { t("ui.support.waiting") } else { t("ui.support.ask") };
         let mut editor = text_editor(&chat.composer)
             .placeholder(placeholder)
             .height(72)
@@ -887,9 +896,8 @@ pub fn view<'a>(chat: &'a Chat, h24: bool, size: iced::Size) -> Element<'a, Mess
             });
         let footer = row![
             text(format!("{count}/{}", support::MESSAGE_LIMIT)).size(11).font(theme::MONO).color(theme::TEXT_FAINT),
-            space().width(Length::Fill),
             crate::svg_icon(SHIELD_SVG, 11.0, alpha(theme::TEXT_FAINT, 0.6)),
-            muted("AI answers · redacted chats kept up to 90 days"),
+            muted(t("ui.support.footer")).width(Length::Fill),
         ]
         .spacing(4)
         .align_y(Alignment::Center);
@@ -919,6 +927,18 @@ pub fn view<'a>(chat: &'a Chat, h24: bool, size: iced::Size) -> Element<'a, Mess
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_displayed_delete_action_confirms_a_new_chat() {
+        use rfd::MessageDialogResult::{Cancel, Custom, Ok, Yes};
+        let delete = "Eliminar e iniciar otro";
+        assert!(confirmed_new_chat(Custom(delete.into()), delete));
+        assert!(confirmed_new_chat(Ok, delete));
+        assert!(confirmed_new_chat(Yes, delete));
+        assert!(!confirmed_new_chat(Cancel, delete));
+        assert!(!confirmed_new_chat(Custom("Cancelar".into()), delete));
+        assert!(!confirmed_new_chat(Custom("Delete & start new".into()), delete));
+    }
 
     #[test]
     fn inline_marks_split_into_spans() {

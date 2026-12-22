@@ -12,6 +12,7 @@
 //! page says the clip is on its way until it arrives), then the upload of
 //! the MP4, streamed from disk with its progress counted.
 
+use crate::i18n::{t, tf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -98,9 +99,10 @@ fn answer(mut resp: ureq::http::Response<ureq::Body>) -> Result<Value, String> {
         if let Some(v) = data.filter(|v| v.get("success").and_then(Value::as_bool) == Some(true)) {
             return Ok(v);
         }
-        return Err("the clip server gave an answer Sentry Studio didn't expect".into());
+        return Err(t("ui.share.unexpected").into());
     }
-    Err(data.as_ref().and_then(|v| v.get("error")).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("the clip server answered {status}")))
+    let error = data.as_ref().and_then(|v| v.get("error")).and_then(Value::as_str);
+    Err(error.map(str::to_string).unwrap_or_else(|| tf("ui.share.status", &[("status", &status.to_string())])))
 }
 
 fn post_json(server: &str, path: &str, body: &Value, timeout: Duration) -> Result<Value, String> {
@@ -111,8 +113,8 @@ fn post_json(server: &str, path: &str, body: &Value, timeout: Duration) -> Resul
         .content_type("application/json")
         .send(body.to_string().as_bytes())
         .map_err(|e| match e {
-            ureq::Error::Timeout(_) => "the clip server didn't answer in time".to_string(),
-            _ => "can't reach the clip server".to_string(),
+            ureq::Error::Timeout(_) => t("ui.share.timeout").to_string(),
+            _ => t("ui.share.unavailable").to_string(),
         })?;
     answer(resp)
 }
@@ -126,7 +128,7 @@ pub fn reserve(hours: f64) -> Result<Reserved, String> {
     let v = post_json(SERVER, "/share/reserve", &json!({ "expirationHours": hours }), Duration::from_secs(10))?;
     let (code, url) = (text(&v, "code"), text(&v, "url"));
     if code.is_empty() || !url.starts_with("https://") {
-        return Err("the clip server gave an answer Sentry Studio didn't expect".into());
+        return Err(t("ui.share.unexpected").into());
     }
     Ok(Reserved { code, url })
 }
@@ -170,10 +172,10 @@ pub fn upload(path: &Path, hours: f64, reserved: Option<&str>, sent: std::sync::
 }
 
 fn upload_to(server: &str, path: &Path, hours: f64, reserved: Option<&str>, sent: std::sync::Arc<AtomicU64>, cancel: std::sync::Arc<AtomicBool>) -> Result<SharedClip, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("can't open the video: {e}"))?;
+    let file = std::fs::File::open(path).map_err(|e| tf("ui.share.openVideo", &[("error", &e.to_string())]))?;
     let size = file.metadata().map_err(|e| e.to_string())?.len();
     if size > MAX_BYTES {
-        return Err("the video is over 3 GB, the most a shared clip can be".into());
+        return Err(t("ui.share.tooLarge").into());
     }
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "clip.mp4".into());
     let boundary = format!("----SentryStudio{}", uuid::Uuid::new_v4().simple());
@@ -201,8 +203,8 @@ fn upload_to(server: &str, path: &Path, hours: f64, reserved: Option<&str>, sent
                 "cancelled".to_string()
             } else {
                 match e {
-                    ureq::Error::Timeout(_) => "the clip server didn't answer in time".to_string(),
-                    _ => "the upload was cut off".to_string(),
+                    ureq::Error::Timeout(_) => t("ui.share.timeout").to_string(),
+                    _ => t("ui.share.interrupted").to_string(),
                 }
             }
         })?;
@@ -217,7 +219,7 @@ fn upload_to(server: &str, path: &Path, hours: f64, reserved: Option<&str>, sent
         uploaded_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     };
     if clip.code.is_empty() || !clip.url.starts_with("https://") {
-        return Err("the clip server gave an answer Sentry Studio didn't expect".into());
+        return Err(t("ui.share.unexpected").into());
     }
     Ok(clip)
 }

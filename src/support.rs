@@ -8,6 +8,7 @@
 //! Diagnostics are collected only after the user approves a request in the
 //! chat, and uploaded once (src/diagnostics.rs).
 
+use crate::i18n::{t, tf};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -62,11 +63,11 @@ impl FileRequest {
     /// Why it can't be approved, if it can't.
     pub fn issue(&self) -> Option<&'static str> {
         if self.kind != "diagnostics" {
-            Some("This file type is not available to AI Support.")
+            Some(t("ui.support.unsupportedFile"))
         } else if self.retention_days != 7 {
-            Some("This request does not match the required 7-day retention policy.")
+            Some(t("ui.support.invalidRetention"))
         } else if self.max_bytes == 0 {
-            Some("This request has an invalid size limit.")
+            Some(t("ui.support.invalidSize"))
         } else {
             None
         }
@@ -193,22 +194,22 @@ fn request(method: &str, path: &str, body: Option<Body>, token: Option<&str>, id
         ("POST", Some(b)) => headers(agent.post(&url)).content_type(&b.content_type).send(&b.bytes[..]),
         ("GET", _) => headers_nobody(agent.get(&url)).call(),
         ("DELETE", _) => headers_nobody(agent.delete(&url)).call(),
-        _ => return Err(ApiError::new("Unsupported AI Support request", 400)),
+        _ => return Err(ApiError::new(t("ui.support.unsupportedRequest"), 400)),
     };
     let mut resp = result.map_err(|e| match e {
-        ureq::Error::Timeout(_) => ApiError::new("AI Support request timed out", 0),
-        _ => ApiError::new("AI Support server is unavailable", 0),
+        ureq::Error::Timeout(_) => ApiError::new(t("ui.support.timeout"), 0),
+        _ => ApiError::new(t("ui.support.serverUnavailable"), 0),
     })?;
     let status = resp.status().as_u16();
     if (300..400).contains(&status) {
-        return Err(ApiError::new("AI Support server returned an unexpected redirect", 502));
+        return Err(ApiError::new(t("ui.support.redirect"), 502));
     }
     let text = resp
         .body_mut()
         .with_config()
         .limit(MAX_RESPONSE_BYTES)
         .read_to_string()
-        .map_err(|_| ApiError::new("AI Support response exceeded the safety limit", 502))?;
+        .map_err(|_| ApiError::new(t("ui.support.responseLimit"), 502))?;
     let data: Option<Value> = serde_json::from_str(&text).ok();
     if (200..300).contains(&status) {
         if let Some(v) = data.as_ref().filter(|v| v.is_object()) {
@@ -216,7 +217,7 @@ fn request(method: &str, path: &str, body: Option<Body>, token: Option<&str>, id
         }
     }
     let field = |k: &str| data.as_ref().and_then(|d| d.get(k)).and_then(Value::as_str).map(|s| s.chars().take(300).collect::<String>());
-    Err(ApiError { message: field("error").unwrap_or_else(|| format!("AI Support server error ({status})")), status, code: field("code") })
+    Err(ApiError { message: field("error").unwrap_or_else(|| tf("ui.support.serverError", &[("status", &status.to_string())])), status, code: field("code") })
 }
 
 fn parse_message(v: &Value) -> Option<ChatMessage> {
@@ -270,14 +271,14 @@ fn require(c: &Conversation) -> Result<(), ApiError> {
     if c.valid() {
         Ok(())
     } else {
-        Err(ApiError::new("A valid support conversation is required", 400))
+        Err(ApiError::new(t("ui.support.conversationRequired"), 400))
     }
 }
 
 fn check_message(text: &str) -> Result<(), ApiError> {
     let n = text.chars().count();
     if text.trim().is_empty() || n > MESSAGE_LIMIT {
-        Err(ApiError::new(format!("Messages must have 1 to {MESSAGE_LIMIT} characters"), 400))
+        Err(ApiError::new(tf("ui.support.messageLimit", &[("limit", &MESSAGE_LIMIT.to_string())]), 400))
     } else {
         Ok(())
     }
@@ -298,7 +299,7 @@ pub fn create(message: &str, client_id: &str) -> Result<Reply, ApiError> {
     let v = request("POST", "/ai-support/conversations", Some(json_body(&body)), None, Some(client_id), GENERATION_TIMEOUT)?;
     let reply = parse_reply(&v);
     if reply.conversation.is_none() {
-        return Err(ApiError::new("The support server returned an incomplete conversation", 502));
+        return Err(ApiError::new(t("ui.support.incomplete"), 502));
     }
     Ok(reply)
 }
@@ -338,7 +339,7 @@ pub fn delete(c: &Conversation) -> Result<(), ApiError> {
 pub fn decide(c: &Conversation, message_id: &str, index: usize, approved: bool) -> Result<Option<(String, u64)>, ApiError> {
     require(c)?;
     if !is_uuid(message_id) || index > 9 {
-        return Err(ApiError::new("Invalid file request", 400));
+        return Err(ApiError::new(t("ui.support.invalidFile"), 400));
     }
     let decision = if approved { "approved" } else { "denied" };
     let body = json!({ "messageId": message_id, "requestIndex": index, "decision": decision, "consentVersion": FILE_CONSENT_VERSION });
@@ -355,7 +356,7 @@ pub fn decide(c: &Conversation, message_id: &str, index: usize, approved: bool) 
     }
     let token = v.get("uploadToken").and_then(Value::as_str).unwrap_or("").to_string();
     if !(32..=128).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-        return Err(ApiError::new("No one-time upload token was returned", 502));
+        return Err(ApiError::new(t("ui.support.missingToken"), 502));
     }
     Ok(Some((token, v.get("maxBytes").and_then(Value::as_u64).unwrap_or(DIAGNOSTIC_HARD_LIMIT))))
 }
@@ -364,7 +365,7 @@ pub fn decide(c: &Conversation, message_id: &str, index: usize, approved: bool) 
 pub fn upload(c: &Conversation, message_id: &str, index: usize, token: &str, report: &str) -> Result<(String, u64), ApiError> {
     require(c)?;
     if report.trim().is_empty() || report.len() as u64 > DIAGNOSTIC_HARD_LIMIT {
-        return Err(ApiError::new("The diagnostics report is empty or too large", 400));
+        return Err(ApiError::new(t("ui.support.invalidReport"), 400));
     }
     let boundary = format!("----SentryStudio{}", uuid::Uuid::new_v4().simple());
     let mut bytes = Vec::with_capacity(report.len() + 1024);

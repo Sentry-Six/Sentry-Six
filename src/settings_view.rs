@@ -590,7 +590,7 @@ fn rows<'a>(s: &'a Settings, ui: &'a Ui, keys: &'a Shortcuts) -> Vec<Row<'a>> {
 
 fn nav_item<'a>(glyph: &'static str, label: &'a str, active: bool, highlight: bool, section: Section) -> Element<'a, Message> {
     let color = if active || highlight { theme::ACCENT } else { theme::TEXT_SECONDARY };
-    button(row![crate::svg_icon(glyph, 16.0, color), text(label).size(12).font(theme::medium(theme::INTER))].spacing(8).align_y(Alignment::Center))
+    button(row![crate::svg_icon(glyph, 16.0, color), text(label).size(12).font(theme::medium(theme::INTER)).wrapping(text::Wrapping::WordOrGlyph)].spacing(8).align_y(Alignment::Center))
         .width(Length::Fill)
         .padding([8, 10])
         .style(theme::settings_nav(active, highlight))
@@ -639,7 +639,7 @@ pub fn view<'a>(s: &'a Settings, ui: &'a Ui, keys: &'a Shortcuts, on_size: fn(ic
     ];
     let nav = |glyph, key, section| nav_item(glyph, t(key), !searching && ui.section == section, hit(section), section);
     let sidebar = container(
-        column![
+        iced::widget::scrollable(column![
             container(search).padding(Padding { bottom: 4.0, ..Padding::ZERO }),
             column![
                 nav(DISPLAY_SVG, "ui.settings.displaySection", Section::Display),
@@ -651,10 +651,12 @@ pub fn view<'a>(s: &'a Settings, ui: &'a Ui, keys: &'a Shortcuts, on_size: fn(ic
             ]
             .spacing(2),
         ]
-        .spacing(8),
+        .spacing(8))
+        .width(Length::Fill)
+        .style(theme::thin_scroll),
     )
     .padding([14, 10])
-    .width(160)
+    .width(190)
     .height(Length::Fill)
     .style(theme::modal_nav);
 
@@ -714,11 +716,13 @@ pub fn view<'a>(s: &'a Settings, ui: &'a Ui, keys: &'a Shortcuts, on_size: fn(ic
 
     let dialog = container(column![
         container(header).style(theme::modal_header),
-        row![sidebar, container(space().width(1)).height(Length::Fill).style(theme::subtle_line), content].height(520),
+        // Reserve the footer first. Both panes scroll independently on short windows.
+        row![sidebar, container(space().width(1)).height(Length::Fill).style(theme::subtle_line), content].height(Length::Fill),
         container(space().height(1)).width(Length::Fill).style(theme::subtle_line),
         footer,
     ])
-    .width(700)
+    .width(730)
+    .max_height(655)
     .clip(true)
     .style(theme::modal);
 

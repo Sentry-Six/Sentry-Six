@@ -30,12 +30,13 @@ pub fn bar_heights(width: u32) -> (u32, u32) {
     (even(width as f64 / 45.0), even(width as f64 / 38.0))
 }
 
-/// "Saturday, November 7, 2026   1:05:09 PM" (in English, as earlier versions wrote it).
+/// Full date in the selected language followed by the recording time.
 pub fn date_line(t: crate::library::LocalSecs, h24: bool) -> String {
-    use chrono::Datelike;
     let days = t.div_euclid(86400);
     let date = chrono::NaiveDate::from_num_days_from_ce_opt((days + 719_163) as i32).unwrap_or_default();
-    format!("{}, {} {}, {}   {}", date.format("%A"), date.format("%B"), date.day(), date.year(), crate::dashboard::time_of_day(t.rem_euclid(86400), h24))
+    let date = crate::i18n::calendar_date(date, true);
+    let time = crate::dashboard::time_of_day(t.rem_euclid(86400), h24);
+    format!("{date}   {time}")
 }
 
 /// The date bar's drawing, at whatever size it's given, its text `.1`
@@ -119,12 +120,22 @@ impl<M> canvas::Program<M> for DataBar {
         let gear_x = edge + diam + gap + r;
         let accel_x = w - edge - r;
         let steer_x = w - edge - diam - gap - r;
-        let spacing = w * 0.32 / 3.0;
+        let base_spacing = w * 0.32 / 3.0;
         let (label, value) = self.sizes;
         // Bigger than usual, text keeps to its place in the middle group
         // (about `chars` characters in `room`), as earlier versions' editor
         // capped it.
         let fit = |size: f32, scale: f32, chars: f32, room: f32| if scale > 1.0 { (size * scale).min((room / (chars * 0.55)).max(size)) } else { size * scale };
+        let speed_gap = diam * 0.08;
+        let speed_size = fit(diam * 0.95, value, 5.0, base_spacing).min(h * 0.85);
+        let unit_size = fit(diam * 0.65, label, 4.0, base_spacing * 0.7).min(h * 0.85);
+        let mode_size = fit(diam * 0.65, value, 16.0, base_spacing).min(h * 0.85);
+
+        // Reserve the width of KM/H plus half the widest translated mode.
+        // Keep the instruments still when the Autopilot state changes.
+        let longest = (0..=3).map(|a| autopilot_words(a).chars().count()).max().unwrap_or(0);
+        let half_mode = mode_size * (0.30 * longest as f32).max(3.0);
+        let spacing = base_spacing.max(speed_gap + unit_size * 3.0 + gap + half_mode).min(w * 0.18);
         let cx = w / 2.0;
         let (left_x, speed_x, ap_x, right_x) = (cx - spacing * 1.5, cx - spacing * 0.5, cx + spacing * 0.5, cx + spacing * 1.5);
         let icons = icon_set();
@@ -157,11 +168,10 @@ impl<M> canvas::Program<M> for DataBar {
         let mps = m.vehicle_speed_mps.abs();
         let speed = if self.metric { (mps * 3.6).round() } else { (mps * 2.236_936_292_054_402).round() };
         let unit = crate::i18n::t(if self.metric { "ui.dashboard.kmh" } else { "ui.dashboard.mph" });
-        let speed_gap = diam * 0.08;
-        text(&mut f, format!("{speed}"), speed_x - speed_gap, fit(diam * 0.95, value, 5.0, spacing).min(h * 0.85), Color::WHITE, Right, true);
-        text(&mut f, unit.to_string(), speed_x + speed_gap, fit(diam * 0.65, label, 4.0, spacing * 0.7).min(h * 0.85), grey(0x80), Left, false);
+        text(&mut f, format!("{speed}"), speed_x - speed_gap, speed_size, Color::WHITE, Right, true);
+        text(&mut f, unit.to_string(), speed_x + speed_gap, unit_size, grey(0x80), Left, false);
         // Autopilot state.
-        text(&mut f, autopilot_words(m.autopilot_state).to_string(), ap_x, fit(diam * 0.65, value, 16.0, spacing).min(h * 0.85), if ap_on { BLUE } else { grey(0x80) }, Center, false);
+        text(&mut f, autopilot_words(m.autopilot_state).to_string(), ap_x, mode_size, if ap_on { BLUE } else { grey(0x80) }, Center, false);
         // Steering wheel, turned.
         image(&mut f, steer_x, diam, if ap_on { &icons.wheel_on } else { &icons.wheel_off }, self.state.steering);
         // Accelerator: lighter when pressed past 5%.

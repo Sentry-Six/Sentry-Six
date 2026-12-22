@@ -360,17 +360,12 @@ pub fn key_set(d: &DriveInfo) -> HashSet<&str> {
 
 /// "4:25 AM" (or "04:25" in 24-hour), local time.
 pub fn clock(ms: f64, h24: bool) -> String {
-    use chrono::{Local, TimeZone, Timelike};
+    use chrono::{Local, TimeZone};
     if ms <= 0.0 {
         return "--:--".into();
     }
     let Some(t) = Local.timestamp_millis_opt(ms as i64).single() else { return "--:--".into() };
-    let (h, m) = (t.hour(), t.minute());
-    if h24 {
-        format!("{h:02}:{m:02}")
-    } else {
-        format!("{}:{m:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h >= 12 { "PM" } else { "AM" })
-    }
+    crate::i18n::short_time(t, h24)
 }
 
 /// "17 min" or "1h 2m".
@@ -378,9 +373,9 @@ pub fn journey_duration(ms: f64) -> String {
     let total = (ms / 60000.0).floor() as i64;
     let (h, m) = (total / 60, total % 60);
     if h > 0 {
-        format!("{h}h {m}m")
+        crate::i18n::tf("app.durationHours", &[("h", &h.to_string()), ("m", &m.to_string())])
     } else {
-        format!("{m} min")
+        crate::i18n::tf("app.durationMinutes", &[("m", &m.to_string())])
     }
 }
 
@@ -401,23 +396,7 @@ pub fn gps_label(p: Option<(f64, f64)>) -> String {
 /// language.
 pub fn date_header(date: &str) -> String {
     let Ok(d) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") else { return date.to_string() };
-    use chrono::Locale;
-    let (locale, pattern) = match crate::i18n::language() {
-        "es" => (Locale::es_ES, "%a, %-d %b %Y"),
-        "fr" => (Locale::fr_FR, "%a %-d %b %Y"),
-        "de" => (Locale::de_DE, "%a, %-d. %b %Y"),
-        "zh" => (Locale::zh_CN, "%Y年%-m月%-d日 %a"),
-        "ja" => (Locale::ja_JP, "%Y年%-m月%-d日(%a)"),
-        "ko" => (Locale::ko_KR, "%Y년 %-m월 %-d일 (%a)"),
-        "pt" => (Locale::pt_BR, "%a, %-d de %b de %Y"),
-        "ru" => (Locale::ru_RU, "%a, %-d %b %Y"),
-        "it" => (Locale::it_IT, "%a %-d %b %Y"),
-        "nl" => (Locale::nl_NL, "%a %-d %b %Y"),
-        "pl" => (Locale::pl_PL, "%a, %-d %b %Y"),
-        "tr" => (Locale::tr_TR, "%-d %b %Y %a"),
-        _ => (Locale::en_US, "%a, %b %-d, %Y"),
-    };
-    d.format_localized(pattern, locale).to_string().to_uppercase()
+    crate::i18n::calendar_date(d, false).to_uppercase()
 }
 
 #[cfg(test)]

@@ -38,7 +38,10 @@ pub const MONO: Font = Font::with_name("JetBrains Mono");
 pub const ICONS: Font = Font::with_name("Material Symbols Outlined");
 
 pub fn medium(f: Font) -> Font {
-    Font { weight: cjk_weight(Weight::Medium), ..f }
+    // The bundled Inter subset lacks Cyrillic. On Windows, requesting
+    // Medium can select a fallback with much wider, spaced-out glyphs.
+    let weight = if cfg!(windows) && crate::i18n::language() == "ru" { Weight::Normal } else { cjk_weight(Weight::Medium) };
+    Font { weight, ..f }
 }
 pub fn semibold(f: Font) -> Font {
     Font { weight: cjk_weight(Weight::Semibold), ..f }
