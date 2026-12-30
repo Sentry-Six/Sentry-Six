@@ -7,7 +7,7 @@
 mod share_ui;
 pub use share_ui::{ShareMsg, ShareUi};
 
-use crate::export::arrange::{main_camera, Arrangement};
+use crate::export::arrange::{main_camera, placed, Arrangement, Custom};
 use crate::export::encode::{Format, Support};
 use crate::export::fsd::{self, SelfDriving};
 use crate::export::job::{self, Position, Quality, Tile};
@@ -198,6 +198,10 @@ pub enum ExportMsg {
     ResetLayout,
     /// Another arrangement of the cameras picked.
     Arrangement(Arrangement),
+    /// The user's own arrangement picked.
+    CustomLayout,
+    /// The list of arrangements opened or closed.
+    LayoutMenu(bool),
     /// The editor's playhead moved by this many seconds (the skip buttons).
     Skip(f64),
     /// Nothing (the live map in the editor isn't panned or zoomed).
@@ -253,6 +257,17 @@ pub struct Export {
     pub cameras: Vec<Camera>,
     /// How the cameras are arranged (see export::arrange).
     pub arrangement: Arrangement,
+    /// The user's own arrangement is the one picked: `arrangement` with
+    /// the cameras in `cam_free` moved from their places in it. (Without,
+    /// no camera is moved.)
+    pub custom: bool,
+    /// Their own arrangement, set aside while a ready-made one is picked.
+    pub kept: Option<Custom>,
+    /// The list of arrangements is open.
+    pub layout_menu: bool,
+    /// The arrangement was read from the settings: once, after which it
+    /// stays as it was left while the app runs.
+    pub layout_loaded: bool,
     pub quality: Quality,
     /// The format chosen, and what this computer can encode (None until
     /// looked up).
@@ -297,7 +312,8 @@ pub struct Export {
     /// The dashboard's Label Size, Value Size and date bar size.
     pub dash_sizes: DashSizes,
     /// Cameras moved or resized in the preview (see job::Tile::free), the
-    /// last moved last (drawn over the others). Kept while the app runs.
+    /// last moved last (drawn over the others): the user's own arrangement
+    /// (see `custom`).
     pub cam_free: Vec<(Camera, (f32, f32, f32))>,
     /// The Sentry Six watermark: on, its corner, or dragged somewhere.
     pub watermark: bool,
@@ -365,6 +381,10 @@ impl Default for Export {
             end: None,
             cameras: GRID.to_vec(),
             arrangement: Arrangement::Grid,
+            custom: false,
+            kept: None,
+            layout_menu: false,
+            layout_loaded: false,
             quality: Quality::High,
             format: Format::H264,
             support: None,
@@ -604,15 +624,22 @@ impl App {
         // view's readout, which is in its top left corner.
         let shape = self.export.front_size.or(self.export.side_size).unwrap_or((2896, 1876));
         let readout = self.export_self_driving().map_or(0.0, |s| s.readout_width(shape));
-        let mut tiles = self.export.arrangement.tiles(&self.settings.camera_order, &chosen, readout);
-        // The camera the others are set into stays under them, moved or not.
-        let under = (self.export.arrangement == Arrangement::Inset).then(|| main_camera(&chosen)).flatten();
-        for t in &mut tiles {
-            t.free = self.export.cam_free.iter().find(|(c, _)| *c == t.camera).map(|(_, f)| *f);
+        placed(self.export.arrangement, &self.export.cam_free, &self.settings.camera_order, &chosen, readout)
+    }
+
+    /// The arrangement into the settings (saved when an export starts and
+    /// when the dialog closes): whether anything changed.
+    fn keep_layout(&mut self) -> bool {
+        let e = &self.export;
+        if !e.layout_loaded {
+            return false;
         }
-        let rank = |t: &Tile| self.export.cam_free.iter().position(|(c, _)| *c == t.camera).filter(|_| Some(t.camera) != under).map_or(0, |i| i + 1);
-        tiles.sort_by_key(rank);
-        tiles
+        let (layout, own) = if e.custom { (self.settings.export_layout, Some(Custom { base: e.arrangement, moved: e.cam_free.clone() })) } else { (e.arrangement, e.kept.clone()) };
+        let changed = (e.custom, layout, &own) != (self.settings.export_custom, self.settings.export_layout, &self.settings.export_custom_layout);
+        self.settings.export_custom = e.custom;
+        self.settings.export_layout = layout;
+        self.settings.export_custom_layout = own;
+        changed
     }
 
     fn export_cameras(&self) -> Vec<Camera> {
@@ -865,6 +892,7 @@ impl App {
                 | ExportMsg::DragDone
                 | ExportMsg::ResetLayout
                 | ExportMsg::Arrangement(_)
+                | ExportMsg::CustomLayout
                 | ExportMsg::Seek(_)
                 | ExportMsg::Skip(_)
                 | ExportMsg::Watermark(_)
@@ -1005,11 +1033,18 @@ impl App {
                         self.export.quality = q;
                     }
                     self.export.format = Format::from_key(&self.settings.export_format).unwrap_or(Format::H264);
-                    // Cameras moved since (kept while the app runs) were
-                    // moved in the arrangement it's opened with.
-                    if self.export.arrangement != self.settings.export_layout {
-                        self.export.arrangement = self.settings.export_layout;
-                        self.export.cam_free.clear();
+                    // The arrangement as it was saved, the first time; after
+                    // that as it was left.
+                    if !self.export.layout_loaded {
+                        self.export.layout_loaded = true;
+                        let own = self.settings.export_custom_layout.clone();
+                        if self.settings.export_custom {
+                            let own = own.unwrap_or(Custom { base: self.settings.export_layout, moved: Vec::new() });
+                            (self.export.arrangement, self.export.cam_free, self.export.kept) = (own.base, own.moved, None);
+                        } else {
+                            (self.export.arrangement, self.export.cam_free, self.export.kept) = (self.settings.export_layout, Vec::new(), own);
+                        }
+                        self.export.custom = self.settings.export_custom;
                     }
                     self.export.timestamp = self.settings.export_timestamp;
                     self.export.dashboard = self.settings.export_dashboard;
@@ -1086,24 +1121,23 @@ impl App {
                 if !matches!(self.export.state, State::Choosing) && !self.export.share.uploading() {
                     self.export.open = false;
                     self.export.share.list_open = false;
+                    self.export.layout_menu = false;
+                    // The arrangement is kept as it was left.
+                    if self.keep_layout() {
+                        crate::settings::save(&self.settings);
+                    }
                 }
             }
             ExportMsg::Camera(c) => {
                 if self.export.running() {
                     return Task::none();
                 }
-                let shape = |tiles: &[Tile]| job::extent(tiles);
-                let before = shape(&self.export_tiles());
+                // (A camera moved in the user's own arrangement keeps its
+                // place there while it's left out.)
                 if let Some(i) = self.export.cameras.iter().position(|x| *x == c) {
                     self.export.cameras.remove(i);
                 } else {
                     self.export.cameras.push(c);
-                }
-                // Moved cameras stay put while the frame keeps its shape.
-                let chosen = self.export_cameras();
-                self.export.cam_free.retain(|(c, _)| chosen.contains(c));
-                if shape(&self.export_tiles()) != before {
-                    self.export.cam_free.clear();
                 }
             }
             ExportMsg::Quality(q) => {
@@ -1364,15 +1398,37 @@ impl App {
                     (Dragged::Watermark, DragTo::Free(x, y)) => self.export.wm_free = Some((x, y)),
                 }
             }
-            ExportMsg::ResetLayout => self.export.cam_free.clear(),
+            ExportMsg::ResetLayout => {
+                // Back to the arrangement theirs was made from.
+                self.export.cam_free.clear();
+                self.export.custom = false;
+                self.export.kept = None;
+            }
             ExportMsg::Arrangement(a) => {
-                // Each arrangement has its own places: what was moved in
-                // another goes back to them.
-                if !self.export.running() && self.export.arrangement != a {
+                self.export.layout_menu = false;
+                if !self.export.running() && (self.export.custom || self.export.arrangement != a) {
+                    // Their own is set aside, for when it's picked again.
+                    if self.export.custom {
+                        let moved = std::mem::take(&mut self.export.cam_free);
+                        self.export.kept = (!moved.is_empty()).then_some(Custom { base: self.export.arrangement, moved });
+                    }
+                    self.export.custom = false;
                     self.export.arrangement = a;
                     self.export.cam_free.clear();
                 }
             }
+            ExportMsg::CustomLayout => {
+                self.export.layout_menu = false;
+                if !self.export.running() && !self.export.custom {
+                    // The one made before; without one, the arrangement
+                    // picked, theirs from the first camera they move.
+                    if let Some(own) = self.export.kept.take() {
+                        (self.export.arrangement, self.export.cam_free) = (own.base, own.moved);
+                    }
+                    self.export.custom = true;
+                }
+            }
+            ExportMsg::LayoutMenu(open) => self.export.layout_menu = open && !self.export.running(),
             ExportMsg::Nothing => {}
             ExportMsg::Resize(what, share, to) => {
                 if self.export.running() {
@@ -1380,6 +1436,11 @@ impl App {
                 }
                 if let (Dragged::Camera(c), DragTo::Free(x, y)) = (what, to) {
                     self.export.dragging = true;
+                    // A camera moved makes the arrangement the user's own
+                    // (in place of one they made before).
+                    if !self.export.custom {
+                        (self.export.custom, self.export.kept) = (true, None);
+                    }
                     self.export.cam_free.retain(|(k, _)| *k != c);
                     self.export.cam_free.push((c, (x, y, share as f32)));
                     return Task::none();
@@ -1461,7 +1522,7 @@ impl App {
                 }
                 self.settings.export_quality = quality_key(self.export.quality).to_string();
                 self.settings.export_format = self.export.format.key().to_string();
-                self.settings.export_layout = self.export.arrangement;
+                self.keep_layout();
                 self.settings.export_timestamp = self.export.timestamp;
                 self.settings.export_dashboard = self.export.dashboard;
                 self.settings.export_dash_position = self.export.dash_corner.key().to_string();
@@ -2120,7 +2181,9 @@ impl App {
         let chosen = self.export_cameras();
         let shown: Vec<Camera> = self.settings.camera_order.iter().copied().filter(|c| available.contains(c)).collect();
         let mut cams = Column::new().spacing(8);
-        for chunk in shown.chunks(3) {
+        // Three to a row, as playback's grid; four cameras (HW3) two and
+        // two, instead of three and one on its own.
+        for chunk in shown.chunks(if shown.len() == 4 { 2 } else { 3 }) {
             let mut r = row![].spacing(8);
             for &c in chunk {
                 let on = chosen.contains(&c);
@@ -2130,19 +2193,36 @@ impl App {
             }
             cams = cams.push(r);
         }
-        // The arrangements, each drawn with the cameras chosen.
+        // The arrangement: a dropdown, each entry drawn with the cameras
+        // chosen; the user's own (cameras moved in the preview) last.
         let shape = e.side_size.or(e.front_size).unwrap_or((1448, 938));
-        let mut arrangements = row![].spacing(8);
-        for a in Arrangement::ALL {
-            let on = e.arrangement == a;
-            let icon = ArrangementIcon { tiles: a.tiles(&self.settings.camera_order, &chosen, 0.0), main: main_camera(&chosen), shape: shape.0 as f32 / shape.1.max(1) as f32, on };
-            // All the same height, one line or two ("Picture in Picture").
-            let label = container(text(a.label()).size(10).font(theme::medium(theme::INTER)).width(Length::Fill).align_x(Alignment::Center)).height(26).align_y(Alignment::Center);
-            let body = column![iced::widget::canvas(icon).width(Length::Fill).height(34), label].spacing(4);
-            arrangements = arrangements.push(option_card(body, on, (!busy).then_some(wrap(ExportMsg::Arrangement(a)))));
+        let shape = shape.0 as f32 / shape.1.max(1) as f32;
+        let main = main_camera(&chosen);
+        let order = &self.settings.camera_order;
+        let drawing = |tiles: Vec<Tile>, on: bool| -> Element<'_, Message> { iced::widget::canvas(ArrangementIcon { tiles, main, shape, on }).width(46).height(28).into() };
+        let own = if e.custom { Some(Custom { base: e.arrangement, moved: e.cam_free.clone() }) } else { e.kept.clone() };
+        let own = own.filter(|c| c.moved.iter().any(|(m, _)| chosen.contains(m))).map_or_else(ArrangementIcon::sample, |c| placed(c.base, &c.moved, order, &chosen, 0.0));
+        let entries: Vec<(Option<Arrangement>, &str, Vec<Tile>)> = Arrangement::ALL.into_iter().map(|a| (Some(a), a.label(), a.tiles(order, &chosen, 0.0))).chain([(None, t("ui.export.layoutCustom"), own)]).collect();
+        let picked = |a: Option<Arrangement>| if e.custom { a.is_none() } else { a == Some(e.arrangement) };
+        let name = |s: &'static str| text(s).size(12).font(theme::medium(theme::INTER));
+        let head = entries.iter().find(|(a, ..)| picked(*a)).map(|(_, label, tiles)| {
+            let body = row![drawing(tiles.clone(), true), name(label), space().width(Length::Fill), theme::icon(theme::icon::EXPAND_MORE, 16.0)].spacing(10).align_y(Alignment::Center);
+            option_card(body, e.layout_menu, (!busy).then_some(wrap(ExportMsg::LayoutMenu(!e.layout_menu))))
+        });
+        let list = e.layout_menu.then(|| {
+            let mut list = Column::new().spacing(2);
+            for (a, label, tiles) in entries {
+                let on = picked(a);
+                let mark: Element<'_, Message> = if on { svg_icon(CHECK_SVG, 12.0, theme::ACCENT) } else { space().into() };
+                let body = row![drawing(tiles, on), name(label), space().width(Length::Fill), container(mark).center(16)].spacing(10).align_y(Alignment::Center);
+                list = list.push(button(body).padding([6, 9]).width(Length::Fill).style(move |_, status| layout_entry(on, status)).on_press(wrap(a.map_or(ExportMsg::CustomLayout, ExportMsg::Arrangement))));
+            }
+            container(list).padding(4).width(Length::Fill).style(layout_list).into()
+        });
+        if let Some(head) = head {
+            cams = cams.push(crate::dropdown::dropdown(head, list, wrap(ExportMsg::LayoutMenu(false))));
         }
-        cams = cams.push(arrangements);
-        if !e.cam_free.is_empty() {
+        if e.custom && !e.cam_free.is_empty() {
             cams = cams.push(secondary(t("ui.export.resetLayout"), (!busy).then_some(wrap(ExportMsg::ResetLayout))));
         }
 
@@ -2652,8 +2732,26 @@ fn card_style(on: bool) -> impl Fn(&iced::Theme) -> container::Style {
     }
 }
 
-/// A little drawing of an arrangement on its card: the cameras as boxes,
-/// the main one brighter.
+/// The open list of arrangements: as the app's other menus.
+fn layout_list(_: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgb8(0x12, 0x16, 0x1e))),
+        border: Border { color: Color::from_rgba(1.0, 1.0, 1.0, 0.14), width: 1.0, radius: 10.0.into() },
+        shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.5), offset: iced::Vector::new(0.0, 6.0), blur_radius: 18.0 },
+        ..Default::default()
+    }
+}
+
+/// An arrangement in that list: the one picked, and the one pointed at.
+fn layout_entry(on: bool, status: button::Status) -> button::Style {
+    let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    let background = if on { Some(Color { a: 0.14, ..theme::ACCENT }) } else { over.then_some(Color::from_rgba(1.0, 1.0, 1.0, 0.07)) };
+    button::Style { background: background.map(Background::Color), text_color: theme::TEXT, border: Border { radius: 7.0.into(), ..Default::default() }, ..Default::default() }
+}
+
+/// A little drawing of an arrangement: the cameras as boxes where the
+/// arrangement has them (moved ones over the others), the main one
+/// brighter.
 struct ArrangementIcon {
     tiles: Vec<Tile>,
     main: Option<Camera>,
@@ -2662,26 +2760,51 @@ struct ArrangementIcon {
     on: bool,
 }
 
+impl ArrangementIcon {
+    /// The user's own arrangement before they've made one: cameras of a
+    /// few sizes, over one another.
+    fn sample() -> Vec<Tile> {
+        let at = |camera, x, y, w| Tile { free: Some((x, y, w)), ..Tile::at(camera, 0.0, 0.0, 1.0) };
+        vec![at(Camera::Front, 0.0, 0.0, 0.72), at(Camera::LeftRepeater, 0.62, 0.12, 0.38), at(Camera::Back, 0.42, 0.52, 0.48)]
+    }
+
+    /// Each camera's box (left, top, width, height), a cell `shape` wide
+    /// and 1 high: in its place, or where it was moved (as layout::layout
+    /// has it).
+    fn boxes(&self) -> Vec<(Camera, [f32; 4])> {
+        let (cols, rows) = job::extent(&self.tiles);
+        let place = |t: &Tile| match t.free {
+            Some((x, y, w)) => [x * cols * self.shape, y * rows, w * cols * self.shape, w * cols],
+            None => [t.col * self.shape, t.row, t.span * self.shape, t.span],
+        };
+        self.tiles.iter().map(|t| (t.camera, place(t))).collect()
+    }
+}
+
 impl<M> iced::widget::canvas::Program<M> for ArrangementIcon {
     type State = ();
 
     fn draw(&self, _: &(), renderer: &iced::Renderer, _: &iced::Theme, bounds: iced::Rectangle, _: iced::mouse::Cursor) -> Vec<iced::widget::canvas::Geometry> {
         use iced::widget::canvas::{Frame, Path};
         let mut frame = Frame::new(renderer, bounds.size());
-        // As big as fits, in the middle; a cell is `shape` wide, 1 high.
-        let (cols, rows) = job::extent(&self.tiles);
-        let unit = (bounds.width / (cols * self.shape)).min(bounds.height / rows).max(0.0);
-        let (cw, ch) = (unit * self.shape, unit);
-        let (left, top) = ((bounds.width - cols * cw) / 2.0, (bounds.height - rows * ch) / 2.0);
+        // As big as fits, in the middle.
+        let boxes = self.boxes();
+        let edge = |pick: fn(&[f32; 4]) -> f32, most: bool| boxes.iter().map(|(_, b)| pick(b)).fold(if most { f32::MIN } else { f32::MAX }, if most { f32::max } else { f32::min });
+        let (x0, y0, x1, y1) = (edge(|b| b[0], false), edge(|b| b[1], false), edge(|b| b[0] + b[2], true), edge(|b| b[1] + b[3], true));
+        if boxes.is_empty() || x1 <= x0 || y1 <= y0 {
+            return vec![frame.into_geometry()];
+        }
+        let unit = (bounds.width / (x1 - x0)).min(bounds.height / (y1 - y0));
+        let (left, top) = ((bounds.width - (x1 - x0) * unit) / 2.0, (bounds.height - (y1 - y0) * unit) / 2.0);
         let tint = if self.on { theme::ACCENT } else { Color::WHITE };
-        for t in &self.tiles {
-            let (x, y) = ((left + t.col * cw).round(), (top + t.row * ch).round());
-            let (w, h) = ((left + (t.col + t.span) * cw).round() - x, (top + (t.row + t.span) * ch).round() - y);
-            // A dark edge, so cameras side by side (or set into another)
-            // show apart.
+        for (camera, b) in &boxes {
+            let (x, y) = ((left + (b[0] - x0) * unit).round(), (top + (b[1] - y0) * unit).round());
+            let (w, h) = ((left + (b[0] + b[2] - x0) * unit).round() - x, (top + (b[1] + b[3] - y0) * unit).round() - y);
+            // A dark edge, so cameras side by side (or over another) show
+            // apart; over another, the box is filled in, not seen through.
             frame.fill(&Path::rectangle(iced::Point::new(x, y), iced::Size::new(w, h)), theme::BG);
             let inner = Path::rounded_rectangle(iced::Point::new(x + 1.0, y + 1.0), iced::Size::new((w - 2.0).max(1.0), (h - 2.0).max(1.0)), 1.5.into());
-            frame.fill(&inner, Color { a: if Some(t.camera) == self.main { 0.75 } else { 0.38 }, ..tint });
+            frame.fill(&inner, Color { a: if Some(*camera) == self.main { 0.75 } else { 0.38 }, ..tint });
         }
         vec![frame.into_geometry()]
     }
@@ -3206,6 +3329,13 @@ mod tests {
         if let Some(a) = std::env::var("SENTRY_DIALOG_LAYOUT").ok().and_then(|k| crate::export::arrange::Arrangement::from_key(&k)) {
             app.export.arrangement = a;
         }
+        // "custom": the user's own, the front camera moved and shrunk.
+        if std::env::var("SENTRY_DIALOG_LAYOUT").is_ok_and(|k| k == "custom") {
+            app.export.custom = true;
+            app.export.cam_free = vec![(super::Camera::Front, (0.36, 0.38, 0.30))];
+        }
+        // SENTRY_DIALOG_MENU: the list of arrangements open.
+        app.export.layout_menu = std::env::var_os("SENTRY_DIALOG_MENU").is_some();
         // SENTRY_DIALOG_CLIPS: a folder of clips, for the cameras and a real
         // preview (drawn here, as the dialog would on its thread).
         if let Some(dir) = std::env::var_os("SENTRY_DIALOG_CLIPS") {
@@ -3311,7 +3441,7 @@ mod tests {
         }
         let gpu = app.export.playing && app.export.dash_style == super::DashStyle::Pulse;
         let mut painter = crate::export::overlay::Painter::with_backend(if gpu { "wgpu" } else { "tiny-skia" }).unwrap();
-        let pic = painter.paint_scaled(app.export_dialog(), iced::Size::new(w * 2, h * 2), 2.0);
+        let pic = painter.paint_open(app.export_dialog(), iced::Size::new(w * 2, h * 2), 2.0);
         ::image::RgbaImage::from_raw(pic.width, pic.height, pic.rgba).unwrap().save(out).unwrap();
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -3534,7 +3664,18 @@ mod tests {
         // Its tile is drawn last, at that place.
         let tiles = app.export_tiles();
         assert_eq!(tiles.last().map(|t| t.camera), Some(super::Camera::Front));
+        // Moving it made the arrangement the user's own: set aside while
+        // a ready-made one is picked, back when theirs is.
+        assert!(app.export.custom);
+        let theirs = (app.export.arrangement, app.export.cam_free.clone());
+        let _ = app.export_update(super::ExportMsg::Arrangement(theirs.0));
+        assert!(!app.export.custom && app.export.cam_free.is_empty() && app.export.kept.is_some());
+        assert_eq!(cam(&app), home_rect);
+        let _ = app.export_update(super::ExportMsg::CustomLayout);
+        assert_eq!((app.export.custom, app.export.arrangement, &app.export.cam_free, &app.export.kept), (true, theirs.0, &theirs.1, &None));
+        assert_eq!(cam(&app), moved);
         let _ = app.export_update(super::ExportMsg::ResetLayout);
+        assert!(!app.export.custom && app.export.kept.is_none());
         assert_eq!(cam(&app), home_rect);
         // Another arrangement: the cameras in its places, the front the
         // whole picture and under the others even when it's been moved.
@@ -3555,6 +3696,26 @@ mod tests {
             assert!(h > w, "{w} x {h}");
             let _ = app.export_update(super::ExportMsg::Arrangement(Arrangement::Grid));
             assert_eq!(cam(&app), home_rect);
+        }
+        // The arrangement is read from the settings the first time the
+        // dialog opens, stays as it's left after that, and is saved when
+        // the dialog closes: the user's own with the one picked.
+        {
+            use crate::export::arrange::{Arrangement, Custom};
+            let own = Custom { base: Arrangement::Focus, moved: vec![(super::Camera::Front, (0.1, 0.1, 0.5))] };
+            (app.settings.export_layout, app.settings.export_custom, app.settings.export_custom_layout) = (Arrangement::Vertical, false, Some(own.clone()));
+            let _ = app.export_update(super::ExportMsg::Open);
+            assert_eq!((app.export.arrangement, app.export.custom, &app.export.kept, app.export.cam_free.len()), (Arrangement::Vertical, false, &Some(own.clone()), 0));
+            let _ = app.export_update(super::ExportMsg::CustomLayout);
+            assert_eq!((app.export.arrangement, app.export.custom, &app.export.cam_free), (Arrangement::Focus, true, &own.moved));
+            let _ = app.export_update(super::ExportMsg::Close);
+            assert_eq!((app.settings.export_custom, &app.settings.export_custom_layout), (true, &Some(own.clone())));
+            app.settings.export_custom = false;
+            let _ = app.export_update(super::ExportMsg::Open);
+            assert!(app.export.custom, "the arrangement was read again");
+            let _ = app.export_update(super::ExportMsg::Arrangement(Arrangement::Inset));
+            let _ = app.export_update(super::ExportMsg::Close);
+            assert_eq!((app.settings.export_custom, app.settings.export_layout, &app.settings.export_custom_layout), (false, Arrangement::Inset, &Some(own)));
         }
         let _ = std::fs::remove_dir_all(&home);
     }

@@ -75,6 +75,32 @@ pub fn main_camera(cameras: &[Camera]) -> Option<Camera> {
     [Camera::Front, Camera::Back].into_iter().find(|c| cameras.contains(c)).or(cameras.first().copied())
 }
 
+/// A camera moved from its place in an arrangement: its top left corner
+/// and its width, as shares of the grid (job::Tile::free).
+pub type Moved = (Camera, (f32, f32, f32));
+
+/// The user's own arrangement: a ready-made one with the cameras they
+/// moved or resized in the preview, the last moved last.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Custom {
+    pub base: Arrangement,
+    pub moved: Vec<Moved>,
+}
+
+/// An arrangement's tiles with `moved` cameras where they were put, in
+/// the order they're drawn: those in their places, then the moved ones,
+/// the last moved last (over the others).
+pub fn placed(base: Arrangement, moved: &[Moved], slots: &[Camera; 6], chosen: &[Camera], readout: f32) -> Vec<Tile> {
+    let mut tiles = base.tiles(slots, chosen, readout);
+    // The camera the others are set into stays under them, moved or not.
+    let under = (base == Arrangement::Inset).then(|| main_camera(chosen)).flatten();
+    for t in &mut tiles {
+        t.free = moved.iter().find(|(c, _)| *c == t.camera).map(|(_, f)| *f);
+    }
+    tiles.sort_by_key(|t| moved.iter().position(|(c, _)| *c == t.camera).filter(|_| Some(t.camera) != under).map_or(0, |i| i + 1));
+    tiles
+}
+
 /// The plain grid (job::grid), but four cameras that are one in a row of
 /// playback's grid and three in the other keep those rows, the one in the
 /// middle: footage without pillar cameras (HW3) has the front over the
@@ -341,6 +367,21 @@ mod tests {
         // all, a column one cell wide.
         assert_eq!(place(&Arrangement::Vertical.tiles(&GRID, &[Front, LeftRepeater, LeftPillar, RightPillar], 0.0), LeftRepeater), (0.0, 3.0, 2.0));
         assert_eq!(place(&Arrangement::Vertical.tiles(&GRID, &[Front, Back], 0.0), Back), (0.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn moved_cameras_are_drawn_over_the_others() {
+        let moved = [(Back, (0.1, 0.1, 0.3)), (Front, (0.0, 0.0, 0.9)), (LeftPillar, (0.5, 0.5, 0.2))];
+        let hw3 = [Front, LeftRepeater, Back, RightRepeater];
+        // Those in their places first, then the moved in the order they
+        // were moved; one that isn't chosen is left out.
+        let tiles = placed(Arrangement::Grid, &moved, &GRID, &hw3, 0.0);
+        assert_eq!(tiles.iter().map(|t| t.camera).collect::<Vec<_>>(), [LeftRepeater, RightRepeater, Back, Front]);
+        assert_eq!(tiles.iter().map(|t| t.free).collect::<Vec<_>>(), [None, None, Some((0.1, 0.1, 0.3)), Some((0.0, 0.0, 0.9))]);
+        // Set into the front camera, they stay over it though it was moved.
+        let tiles = placed(Arrangement::Inset, &moved, &GRID, &hw3, 0.0);
+        assert_eq!((tiles[0].camera, tiles[0].free, tiles.last().map(|t| t.camera)), (Front, Some((0.0, 0.0, 0.9)), Some(Back)));
+        assert_eq!(placed(Arrangement::Focus, &[], &GRID, &hw3, 0.0), Arrangement::Focus.tiles(&GRID, &hw3, 0.0));
     }
 
     #[test]

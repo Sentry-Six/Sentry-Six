@@ -13,6 +13,7 @@ mod dashboard;
 mod diagnostics;
 mod decode;
 mod drive_list;
+mod dropdown;
 mod drives;
 mod export;
 mod export_view;
