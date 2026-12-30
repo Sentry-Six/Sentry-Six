@@ -429,13 +429,46 @@ pub fn export_check(dir: &std::path::Path, quality: Option<&str>, speed: Option<
         anyhow::ensure!(!segments.is_empty(), "no clips found in {}", dir.display());
         let mut cameras: Vec<library::Camera> = library::GRID.iter().copied().filter(|cam| segments.iter().any(|s| s.files.contains_key(cam))).collect();
         cameras.dedup();
+        // SENTRY_EXPORT_CAMERAS=front,back: only those; SENTRY_EXPORT_LAYOUT:
+        // their arrangement (grid, front-focus, picture-in-picture or
+        // vertical; see export::arrange).
+        if let Ok(only) = std::env::var("SENTRY_EXPORT_CAMERAS") {
+            cameras.retain(|c| only.split(',').any(|k| k.trim() == c.key()));
+            anyhow::ensure!(!cameras.is_empty(), "none of the cameras {only} are in {}", dir.display());
+        }
+        let arrangement = match std::env::var("SENTRY_EXPORT_LAYOUT") {
+            Ok(key) => crate::export::arrange::Arrangement::from_key(&key).ok_or_else(|| anyhow::anyhow!("no layout called {key}"))?,
+            Err(_) => Default::default(),
+        };
+        // The Self-Driving view with SENTRY_EXPORT_SELF_DRIVING=1 (=path:
+        // without the speed and gear); SENTRY_EXPORT_SPEED_SIZE sizes
+        // those (1 the usual); SENTRY_EXPORT_HORIZON and
+        // SENTRY_EXPORT_CENTER (shares of the height and width) and
+        // SENTRY_EXPORT_FOV (degrees) set its camera.
+        let self_driving = std::env::var("SENTRY_EXPORT_SELF_DRIVING").ok().map(|v| crate::export::fsd::SelfDriving {
+            hud: v != "path",
+            hud_scale: std::env::var("SENTRY_EXPORT_SPEED_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
+            metric,
+            horizon: std::env::var("SENTRY_EXPORT_HORIZON").ok().and_then(|v| v.parse().ok()),
+            center: std::env::var("SENTRY_EXPORT_CENTER").ok().and_then(|v| v.parse().ok()),
+            fov: std::env::var("SENTRY_EXPORT_FOV").ok().and_then(|v| v.parse().ok()),
+            // In Reverse on the rear camera: SENTRY_EXPORT_REAR_HORIZON,
+            // _CENTER and _FOV set that camera.
+            rear_horizon: std::env::var("SENTRY_EXPORT_REAR_HORIZON").ok().and_then(|v| v.parse().ok()),
+            rear_center: std::env::var("SENTRY_EXPORT_REAR_CENTER").ok().and_then(|v| v.parse().ok()),
+            rear_fov: std::env::var("SENTRY_EXPORT_REAR_FOV").ok().and_then(|v| v.parse().ok()),
+        });
+        // Beside its readout, cameras set into the front one (as the
+        // dialog places them, from the front camera's shape).
+        let front = segments.iter().find_map(|s| s.files.get(&library::Camera::Front)).and_then(|p| std::fs::File::open(p).ok()).and_then(|f| crate::mp4::read_video_track(&f).ok());
+        let readout = self_driving.as_ref().map_or(0.0, |s| s.readout_width(front.map_or((2896, 1876), |t| (t.width, t.height))));
         let output = out.map(std::path::Path::to_path_buf).unwrap_or_else(|| std::env::temp_dir().join("sentry-studio-export-check.mp4"));
         let last = segments.len() - 1;
         let request = job::Request {
             segments,
             start: job::Position { segment: 0, secs: 0.0 },
             end: job::Position { segment: last, secs: f64::MAX },
-            tiles: job::grid(&cameras),
+            tiles: arrangement.tiles(&library::GRID, &cameras, readout),
             quality: crate::export_view::quality_from_key(quality.unwrap_or("high")).unwrap_or(job::Quality::High),
             format: std::env::var("SENTRY_EXPORT_FORMAT").ok().and_then(|f| crate::export::encode::Format::from_key(&f)),
             speed: speed.unwrap_or(1.0),
@@ -479,24 +512,7 @@ pub fn export_check(dir: &std::path::Path, quality: Option<&str>, speed: Option<
             }),
             // The watermark with SENTRY_EXPORT_WATERMARK=1.
             watermark: std::env::var_os("SENTRY_EXPORT_WATERMARK").map(|_| crate::export::overlay::Watermark { corner: crate::export::overlay::Corner::BottomRight, free: None, share: crate::export::overlay::Watermark::SHARE }),
-            // The Self-Driving view with SENTRY_EXPORT_SELF_DRIVING=1 (=path:
-            // without the speed and gear); SENTRY_EXPORT_SPEED_SIZE sizes
-            // those (1 the usual); SENTRY_EXPORT_HORIZON and
-            // SENTRY_EXPORT_CENTER (shares of the height and width) and
-            // SENTRY_EXPORT_FOV (degrees) set its camera.
-            self_driving: std::env::var("SENTRY_EXPORT_SELF_DRIVING").ok().map(|v| crate::export::fsd::SelfDriving {
-                hud: v != "path",
-                hud_scale: std::env::var("SENTRY_EXPORT_SPEED_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
-                metric,
-                horizon: std::env::var("SENTRY_EXPORT_HORIZON").ok().and_then(|v| v.parse().ok()),
-                center: std::env::var("SENTRY_EXPORT_CENTER").ok().and_then(|v| v.parse().ok()),
-                fov: std::env::var("SENTRY_EXPORT_FOV").ok().and_then(|v| v.parse().ok()),
-                // In Reverse on the rear camera: SENTRY_EXPORT_REAR_HORIZON,
-                // _CENTER and _FOV set that camera.
-                rear_horizon: std::env::var("SENTRY_EXPORT_REAR_HORIZON").ok().and_then(|v| v.parse().ok()),
-                rear_center: std::env::var("SENTRY_EXPORT_REAR_CENTER").ok().and_then(|v| v.parse().ok()),
-                rear_fov: std::env::var("SENTRY_EXPORT_REAR_FOV").ok().and_then(|v| v.parse().ok()),
-            }),
+            self_driving,
             // A zone over the middle of every camera with SENTRY_EXPORT_BLUR=1.
             blur_zones: if std::env::var_os("SENTRY_EXPORT_BLUR").is_some() { cameras.iter().map(|c| crate::export::blur::BlurZone::starting(*c)).collect() } else { Vec::new() },
             output: output.clone(),

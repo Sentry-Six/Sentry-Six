@@ -1012,6 +1012,19 @@ pub fn hud_height(height: f32, scale: f32) -> f32 {
     (height * scale * 150.0 / 720.0).ceil().clamp(1.0, height.max(1.0))
 }
 
+impl SelfDriving {
+    /// How much of the left of a `camera` (its width and height) the
+    /// readout's type takes, as a share of its width (0 without it; three
+    /// digits and the blinkers reach 140 of HudView's units): cameras set
+    /// into the front one start beside it (see export::arrange).
+    pub fn readout_width(&self, camera: (u32, u32)) -> f32 {
+        if !self.hud {
+            return 0.0;
+        }
+        (self.hud_scale * 140.0 / 720.0 * camera.1 as f32 / camera.0.max(1) as f32).clamp(0.0, 0.5)
+    }
+}
+
 /// The readout's drawing: in the camera's top left corner, on a little
 /// shade across its top. Everything is sized from the camera's height, as
 /// on a 720 px high picture, times `scale`.

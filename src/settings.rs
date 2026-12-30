@@ -175,6 +175,10 @@ pub struct Settings {
     pub export_self_driving_rear_horizon: Option<f64>,
     pub export_self_driving_rear_center: Option<f64>,
     pub export_self_driving_rear_angle: Option<f64>,
+    /// The export's arrangement of the cameras (`exportLayout`: "grid",
+    /// "front-focus", "picture-in-picture" or "vertical"; see
+    /// export::arrange). New in this version.
+    pub export_layout: crate::export::arrange::Arrangement,
     /// The last export's blur zones (`exportLastBlurZones`: camera and
     /// coordinates, as earlier versions saved them), offered again.
     pub export_blur_zones: Vec<crate::export::blur::BlurZone>,
@@ -283,6 +287,7 @@ impl Default for Settings {
             export_self_driving_rear_horizon: None,
             export_self_driving_rear_center: None,
             export_self_driving_rear_angle: None,
+            export_layout: Default::default(),
             export_blur_zones: Vec::new(),
             clips_collapsed: false,
             default_folder_bookmark: None,
@@ -636,6 +641,7 @@ pub fn to_json(s: &Settings) -> Value {
     v["exportSelfDrivingRearHorizon"] = scale(s.export_self_driving_rear_horizon);
     v["exportSelfDrivingRearCenter"] = scale(s.export_self_driving_rear_center);
     v["exportSelfDrivingRearAngle"] = scale(s.export_self_driving_rear_angle);
+    v["exportLayout"] = serde_json::json!(s.export_layout.key());
     v
 }
 
@@ -802,6 +808,9 @@ fn apply(s: &mut Settings, v: &Value) {
     }
     if v.get("exportSelfDrivingRearAngle").is_some() {
         s.export_self_driving_rear_angle = within("exportSelfDrivingRearAngle", crate::export::fsd::SelfDriving::REAR_FOVS);
+    }
+    if let Some(a) = v.get("exportLayout").and_then(Value::as_str).and_then(crate::export::arrange::Arrangement::from_key) {
+        s.export_layout = a;
     }
     if let Some(b) = v.get("exportIncludeMinimap").and_then(Value::as_bool) {
         s.export_minimap = b;
@@ -1051,6 +1060,16 @@ mod tests {
         let mut fourth = Settings::default();
         apply(&mut fourth, &to_json(&third));
         assert_eq!((fourth.export_self_driving_rear_horizon, fourth.export_self_driving_rear_center, fourth.export_self_driving_rear_angle), (Some(0.25), None, Some(150.0)));
+        // The arrangement of the cameras: the grid until another is
+        // picked; one this version doesn't know leaves it as it was.
+        use crate::export::arrange::Arrangement;
+        assert_eq!((fourth.export_layout, to_json(&fourth)["exportLayout"].as_str()), (Arrangement::Grid, Some("grid")));
+        fourth.export_layout = Arrangement::Inset;
+        let mut fifth = Settings::default();
+        apply(&mut fifth, &to_json(&fourth));
+        assert_eq!(fifth.export_layout, Arrangement::Inset);
+        apply(&mut fifth, &serde_json::json!({ "exportLayout": "spiral" }));
+        assert_eq!(fifth.export_layout, Arrangement::Inset);
         // Reset in the editor: saved as null, read back as the usual.
         s.export_self_driving_horizon = None;
         apply(&mut again, &to_json(&s));
