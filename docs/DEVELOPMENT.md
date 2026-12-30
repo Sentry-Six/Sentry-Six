@@ -75,6 +75,8 @@ Environment variables for diagnosing problems:
 | `SENTRY_STUDIO_GST_ENCODER=<element>` (Linux) | exports with one GStreamer encoder (e.g. `x264enc`) instead of the best available |
 | SENTRY_EXPORT_DASHBOARD=compact\|tesla-mobile\|pulse | selects a dashboard for the export check. Pulse uses recorded telemetry within the selected range |
 | SENTRY_EXPORT_METRIC=1 | uses km/h for the dashboard and Self-Driving export checks |
+| SENTRY_EXPORT_LAYOUT=grid\|front-focus\|picture-in-picture\|vertical | arranges the cameras for the export check as the Export dialog's layouts do |
+| SENTRY_EXPORT_CAMERAS=front,back | exports only those cameras in the export check (the names in clip files) |
 | `SENTRY_EXPORT_GST=1` (macOS, with Homebrew's GStreamer) | exports through GStreamer, as on Linux |
 | `SENTRY_EXPORT_PORTABLE=1` (macOS) | exports through memory, as Windows and Linux do, instead of straight into the encoder's frames |
 

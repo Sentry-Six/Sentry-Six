@@ -1,5 +1,5 @@
-//! Where everything goes in an export: the cameras in their grid or where
-//! they were moved, the overlays in their corners or where they were
+//! Where everything goes in an export: the cameras in their grid (or
+//! another arrangement: see export::arrange) or where they were moved, the overlays in their corners or where they were
 //! dragged, and the frame around them. As in earlier versions' Advanced
 //! Editor, the frame is the box around the cameras and the overlays:
 //! cameras stacked make a tall video, a dashboard put below them makes it
@@ -112,9 +112,8 @@ impl Layout {
 /// cameras (or where they were dragged), and the frame around it all.
 pub fn layout(tiles: &[Tile], cell: (u32, u32), o: Overlays<'_>) -> Layout {
     let (cw, ch) = (cell.0 as f32, cell.1 as f32);
-    let cols = tiles.iter().map(|t| t.col + 1).max().unwrap_or(1);
-    let rows = tiles.iter().map(|t| t.row + 1).max().unwrap_or(1);
-    let grid = (cell.0 * cols, cell.1 * rows);
+    let (cols, rows) = super::job::extent(tiles);
+    let grid = ((cw * cols).round() as u32, (ch * rows).round() as u32);
     let (gw, gh) = (grid.0 as f32, grid.1 as f32);
     // Tesla Mobile's bars, as earlier versions added them to the frame: the
     // date bar on top, the data bar under or over the cameras.
@@ -125,13 +124,15 @@ pub fn layout(tiles: &[Tile], cell: (u32, u32), o: Overlays<'_>) -> Layout {
     let (canvas_w, canvas_h) = (home.w.max((home.h * 16.0 / 9.0).round()), home.h.max((home.w * 9.0 / 16.0).round()));
     let canvas = Rect::new((home.x - (canvas_w - home.w) / 2.0).round(), (home.y - (canvas_h - home.h) / 2.0).round(), canvas_w, canvas_h);
 
-    // The cameras: in their cells, or moved (their width a share of the
+    // The cameras: in their places (edge to edge with their neighbours,
+    // whatever the rounding), or moved (their width a share of the
     // grid's, their shape the camera's), whole pixels, on the canvas.
     let cameras: Vec<(Camera, Rect)> = tiles
         .iter()
         .map(|t| {
             let Some((x, y, w)) = t.free else {
-                return (t.camera, Rect::new(t.col as f32 * cw, t.row as f32 * ch, cw, ch));
+                let (x, y) = ((t.col * cw).round(), (t.row * ch).round());
+                return (t.camera, Rect::new(x, y, ((t.col + t.span) * cw).round() - x, ((t.row + t.span) * ch).round() - y));
             };
             let mut tw = (w * gw).round().clamp(16.0, canvas.w);
             let mut th = (tw * ch / cw).round();

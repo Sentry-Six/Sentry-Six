@@ -175,6 +175,17 @@ pub struct Settings {
     pub export_self_driving_rear_horizon: Option<f64>,
     pub export_self_driving_rear_center: Option<f64>,
     pub export_self_driving_rear_angle: Option<f64>,
+    /// The export's arrangement of the cameras (`exportLayout`: "grid",
+    /// "front-focus", "picture-in-picture" or "vertical"; see
+    /// export::arrange). New in this version.
+    pub export_layout: crate::export::arrange::Arrangement,
+    /// The user's own arrangement is the one picked (`exportLayout`:
+    /// "custom"), and that arrangement, kept while another is picked
+    /// (`exportCustomLayout`: `base`, the ready-made one it was made from,
+    /// and `cameras`, those moved from their places in it as [camera, x,
+    /// y, width], shares of the grid, the last moved last).
+    pub export_custom: bool,
+    pub export_custom_layout: Option<crate::export::arrange::Custom>,
     /// The last export's blur zones (`exportLastBlurZones`: camera and
     /// coordinates, as earlier versions saved them), offered again.
     pub export_blur_zones: Vec<crate::export::blur::BlurZone>,
@@ -283,6 +294,9 @@ impl Default for Settings {
             export_self_driving_rear_horizon: None,
             export_self_driving_rear_center: None,
             export_self_driving_rear_angle: None,
+            export_layout: Default::default(),
+            export_custom: false,
+            export_custom_layout: None,
             export_blur_zones: Vec::new(),
             clips_collapsed: false,
             default_folder_bookmark: None,
@@ -636,7 +650,30 @@ pub fn to_json(s: &Settings) -> Value {
     v["exportSelfDrivingRearHorizon"] = scale(s.export_self_driving_rear_horizon);
     v["exportSelfDrivingRearCenter"] = scale(s.export_self_driving_rear_center);
     v["exportSelfDrivingRearAngle"] = scale(s.export_self_driving_rear_angle);
+    v["exportLayout"] = serde_json::json!(if s.export_custom { "custom" } else { s.export_layout.key() });
+    v["exportCustomLayout"] = s.export_custom_layout.as_ref().map_or(Value::Null, |c| {
+        let cameras: Vec<Value> = c.moved.iter().map(|(camera, (x, y, w))| serde_json::json!([camera.key(), x, y, w])).collect();
+        serde_json::json!({ "base": c.base.key(), "cameras": cameras })
+    });
     v
+}
+
+/// The user's own arrangement of the cameras (see
+/// Settings::export_custom_layout): nothing of one that doesn't read
+/// whole.
+fn custom_layout(v: &Value) -> Option<crate::export::arrange::Custom> {
+    let base = crate::export::arrange::Arrangement::from_key(v.get("base")?.as_str()?)?;
+    let mut moved = Vec::new();
+    for entry in v.get("cameras")?.as_array()? {
+        let camera = Camera::from_suffix(entry.get(0)?.as_str()?)?;
+        let (x, y) = free_pair(Some(&serde_json::json!([entry.get(1)?, entry.get(2)?])))?;
+        let w = entry.get(3)?.as_f64().filter(|w| (0.01..=4.0).contains(w))? as f32;
+        if moved.iter().any(|(c, _)| *c == camera) {
+            return None;
+        }
+        moved.push((camera, (x, y, w)));
+    }
+    Some(crate::export::arrange::Custom { base, moved })
 }
 
 /// A dragged overlay's place: [x, y], shares of the cameras' grid (a
@@ -802,6 +839,16 @@ fn apply(s: &mut Settings, v: &Value) {
     }
     if v.get("exportSelfDrivingRearAngle").is_some() {
         s.export_self_driving_rear_angle = within("exportSelfDrivingRearAngle", crate::export::fsd::SelfDriving::REAR_FOVS);
+    }
+    if let Some(key) = v.get("exportLayout").and_then(Value::as_str) {
+        if let Some(a) = crate::export::arrange::Arrangement::from_key(key) {
+            (s.export_layout, s.export_custom) = (a, false);
+        } else if key == "custom" {
+            s.export_custom = true;
+        }
+    }
+    if let Some(own) = v.get("exportCustomLayout") {
+        s.export_custom_layout = custom_layout(own);
     }
     if let Some(b) = v.get("exportIncludeMinimap").and_then(Value::as_bool) {
         s.export_minimap = b;
@@ -1051,6 +1098,33 @@ mod tests {
         let mut fourth = Settings::default();
         apply(&mut fourth, &to_json(&third));
         assert_eq!((fourth.export_self_driving_rear_horizon, fourth.export_self_driving_rear_center, fourth.export_self_driving_rear_angle), (Some(0.25), None, Some(150.0)));
+        // The arrangement of the cameras: the grid until another is
+        // picked; one this version doesn't know leaves it as it was.
+        use crate::export::arrange::Arrangement;
+        assert_eq!((fourth.export_layout, to_json(&fourth)["exportLayout"].as_str()), (Arrangement::Grid, Some("grid")));
+        fourth.export_layout = Arrangement::Inset;
+        let mut fifth = Settings::default();
+        apply(&mut fifth, &to_json(&fourth));
+        assert_eq!(fifth.export_layout, Arrangement::Inset);
+        apply(&mut fifth, &serde_json::json!({ "exportLayout": "spiral" }));
+        assert_eq!(fifth.export_layout, Arrangement::Inset);
+        // The user's own arrangement: picked, and kept while another is;
+        // nothing of one that doesn't read whole.
+        use crate::export::arrange::Custom;
+        assert_eq!((fifth.export_custom, &fifth.export_custom_layout, &to_json(&fifth)["exportCustomLayout"]), (false, &None, &Value::Null));
+        let own = Custom { base: Arrangement::Focus, moved: vec![(Camera::Back, (0.5, -0.25, 0.4)), (Camera::Front, (0.0, 0.0, 1.5))] };
+        (fifth.export_custom, fifth.export_custom_layout) = (true, Some(own.clone()));
+        let json = to_json(&fifth);
+        assert_eq!((json["exportLayout"].as_str(), json["exportCustomLayout"]["cameras"][0][0].as_str()), (Some("custom"), Some("back")));
+        let mut sixth = Settings::default();
+        apply(&mut sixth, &json);
+        assert_eq!((sixth.export_custom, &sixth.export_custom_layout), (true, &Some(own.clone())));
+        apply(&mut sixth, &serde_json::json!({ "exportLayout": "vertical" }));
+        assert_eq!((sixth.export_custom, sixth.export_layout, &sixth.export_custom_layout), (false, Arrangement::Vertical, &Some(own)));
+        for bad in [serde_json::json!({ "base": "spiral", "cameras": [] }), serde_json::json!({ "base": "grid", "cameras": [["front", 0.1, 0.1, 99.0]] }), serde_json::json!({ "base": "grid", "cameras": [["roof", 0.1, 0.1, 0.5]] }), serde_json::json!({ "base": "grid", "cameras": [["front", 0.1, 0.1, 0.5], ["front", 0.2, 0.2, 0.5]] })] {
+            apply(&mut sixth, &serde_json::json!({ "exportCustomLayout": bad }));
+            assert_eq!(sixth.export_custom_layout, None);
+        }
         // Reset in the editor: saved as null, read back as the usual.
         s.export_self_driving_horizon = None;
         apply(&mut again, &to_json(&s));

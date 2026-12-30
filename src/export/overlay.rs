@@ -62,6 +62,17 @@ impl Painter {
 
 #[cfg(test)]
 impl Painter {
+    /// As paint_scaled, with what is open over the widgets (a dropdown's
+    /// list) drawn too: it's only laid out once the widgets are updated.
+    pub fn paint_open<M>(&mut self, element: Element<'_, M>, size: Size<u32>, scale: f32) -> Picture {
+        let bounds = Size::new(size.width as f32 / scale, size.height as f32 / scale);
+        let mut ui = iced_runtime::UserInterface::build(element, bounds, iced_runtime::user_interface::Cache::default(), &mut self.renderer);
+        let _ = ui.update(&[], iced::mouse::Cursor::Unavailable, &mut self.renderer, &mut iced::advanced::clipboard::Null, &mut Vec::new());
+        ui.draw(&mut self.renderer, &Theme::Dark, &iced::advanced::renderer::Style { text_color: Color::WHITE }, iced::mouse::Cursor::Unavailable);
+        let rgba = self.renderer.screenshot(size, scale, Color::TRANSPARENT);
+        Picture { width: size.width, height: size.height, rgba }
+    }
+
     /// Lays `element` out at `size` and feeds it `events` (with the
     /// pointer where the last mouse move put it), returning the messages
     /// it published: for testing what a view does with clicks and drags.

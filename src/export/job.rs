@@ -52,13 +52,18 @@ impl Quality {
     }
 }
 
-/// A camera's place in the output: its cell in the grid (all the same
-/// size), or a place and size of its own.
+/// A camera's place in the output: its place in the arrangement (a cell
+/// of the grid, or bigger or smaller in another: see export::arrange), or
+/// a place and size of its own.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tile {
     pub camera: Camera,
-    pub col: u32,
-    pub row: u32,
+    /// Its left and top in the arrangement, in cells (a camera's size at
+    /// the export's quality), and its width in cells (its height keeps
+    /// the camera's shape): whole cells, 1 wide, in the grid.
+    pub col: f32,
+    pub row: f32,
+    pub span: f32,
     /// Moved or resized in the editor: its left and top as shares of the
     /// grid's width and height (from the grid's top-left; outside 0-1 when
     /// moved past it), and its width as a share of the grid's width (its
@@ -75,7 +80,24 @@ pub fn grid(cameras: &[Camera]) -> Vec<Tile> {
         4 => 2,
         _ => 3,
     } as u32;
-    cameras.iter().enumerate().map(|(i, &camera)| Tile { camera, col: i as u32 % cols, row: i as u32 / cols, free: None }).collect()
+    cameras.iter().enumerate().map(|(i, &camera)| Tile::at(camera, (i as u32 % cols) as f32, (i as u32 / cols) as f32, 1.0)).collect()
+}
+
+impl Tile {
+    /// `camera` at `col`, `row`, `span` cells wide (see the fields).
+    pub fn at(camera: Camera, col: f32, row: f32, span: f32) -> Tile {
+        Tile { camera, col, row, span, free: None }
+    }
+}
+
+/// The arrangement's size in cells (columns, rows): the box around the
+/// tiles' own places, whatever was moved.
+pub fn extent(tiles: &[Tile]) -> (f32, f32) {
+    let most = |f: fn(&Tile) -> f32| tiles.iter().map(f).fold(0.0, f32::max);
+    if tiles.is_empty() {
+        return (1.0, 1.0);
+    }
+    (most(|t| t.col + t.span), most(|t| t.row + t.span))
 }
 
 /// A point in the collection: seconds into one of its minutes.
@@ -1339,7 +1361,7 @@ mod tests {
         let segments = vec![Segment { start: 0, files }];
         let length = track_of(&dir.join("cam0.mp4")).unwrap().duration;
         // Playback's layout: pillars and front on top, repeaters and back below.
-        let tiles: Vec<Tile> = crate::library::GRID.iter().enumerate().map(|(i, &camera)| Tile { camera, col: i as u32 % 3, row: i as u32 / 3, free: None }).collect();
+        let tiles: Vec<Tile> = crate::library::GRID.iter().enumerate().map(|(i, &camera)| Tile::at(camera, (i % 3) as f32, (i / 3) as f32, 1.0)).collect();
         let out = std::env::temp_dir().join(format!("sentry-studio-jobspeed-{}.mp4", std::process::id()));
         for (quality, speed, fast) in [(Quality::High, 1.0, false), (Quality::High, 1.0, true), (Quality::Max, 1.0, true), (Quality::Medium, 1.0, true), (Quality::High, 8.0, true)] {
             let req = Request {
@@ -1545,10 +1567,11 @@ mod tests {
     fn grids_have_their_shapes() {
         let cams = [Camera::Front, Camera::Back, Camera::LeftRepeater, Camera::RightRepeater, Camera::LeftPillar, Camera::RightPillar];
         let size = |n: usize| {
-            let t = grid(&cams[..n]);
-            (t.iter().map(|t| t.col).max().unwrap() + 1, t.iter().map(|t| t.row).max().unwrap() + 1)
+            let (cols, rows) = extent(&grid(&cams[..n]));
+            (cols as u32, rows as u32)
         };
         assert_eq!([size(1), size(2), size(3), size(4), size(5), size(6)], [(1, 1), (2, 1), (3, 1), (2, 2), (3, 2), (3, 2)]);
+        assert_eq!(extent(&[]), (1.0, 1.0));
         assert_eq!((make_even(1086.0), make_even(703.5), make_even(469.0)), (1086, 704, 470));
     }
 }
